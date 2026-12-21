@@ -6,12 +6,12 @@ export default async function AdminLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const { user, appUser } = await requireSession();
+  const { appUser } = await requireSession();
 
   return (
     <AdminShell
-      userDisplayName={appUser?.name ?? user.email ?? "관리자"}
-      userEmail={user.email ?? ""}
+      userDisplayName={appUser?.name ?? appUser?.login_id ?? "사용자"}
+      userLoginId={appUser?.login_id ?? ""}
       canWrite={canWrite(appUser)}
       canAccessPersonalNotes={canAccessPersonalNotes(appUser)}
     >

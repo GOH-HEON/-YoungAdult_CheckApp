@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { signInAction } from "@/app/login/actions";
-import { hasSupabaseEnv } from "@/lib/supabase/env";
+import { hasSupabaseEnv, hasSupabaseServiceRoleEnv } from "@/lib/supabase/env";
 import { sanitizeRedirectPath } from "@/lib/utils/format";
 
 type LoginPageProps = {
@@ -13,18 +13,18 @@ type LoginPageProps = {
 export default async function LoginPage({ searchParams }: LoginPageProps) {
   const params = await searchParams;
   const nextPath = sanitizeRedirectPath(params.next, "/dashboard");
-  const hasEnv = hasSupabaseEnv();
+  const hasEnv = hasSupabaseEnv() && hasSupabaseServiceRoleEnv();
 
   return (
     <main className="flex min-h-screen items-center justify-center p-6">
       <section className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
-        <h1 className="text-2xl font-bold text-slate-900">관리자 로그인</h1>
+        <h1 className="text-2xl font-bold text-slate-900">청년회 로그인</h1>
         <p className="mt-2 text-sm text-slate-600">
-          Supabase Auth 계정으로 로그인한 뒤 관리자 화면에 접근할 수 있습니다.
+          발급받은 아이디와 비밀번호를 입력해 주세요.
         </p>
         {!hasEnv ? (
           <p className="mt-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-            환경변수(`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`)를 먼저 설정해 주세요.
+            로그인에 필요한 서버 설정을 관리자에게 문의해 주세요.
           </p>
         ) : null}
         {params.error ? (
@@ -36,14 +36,16 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
         <form action={signInAction} className="mt-6 space-y-4">
           <input name="next" type="hidden" value={nextPath} />
           <div>
-            <label className="mb-1 block text-sm font-medium text-slate-700" htmlFor="email">
-              이메일
+            <label className="mb-1 block text-sm font-medium text-slate-700" htmlFor="loginId">
+              아이디
             </label>
             <input
-              id="email"
-              name="email"
-              type="email"
-              placeholder="admin@example.com"
+              id="loginId"
+              name="loginId"
+              type="text"
+              autoComplete="username"
+              autoCapitalize="none"
+              maxLength={32}
               required
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-800"
             />
@@ -56,6 +58,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
               id="password"
               name="password"
               type="password"
+              autoComplete="current-password"
               placeholder="********"
               required
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-800"

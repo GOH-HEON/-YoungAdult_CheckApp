@@ -13,11 +13,15 @@ export type AppUserRow = {
   role: AppRole;
   is_active: boolean;
   name: string | null;
+  login_id: string | null;
+  password_change_required_at: string | null;
   is_personal_notes_owner: boolean;
 };
 
-const APP_USER_COLUMNS_WITH_FLAG = "id, role, is_active, name, email, is_personal_notes_owner";
-const APP_USER_COLUMNS_BASE = "id, role, is_active, name, email";
+export const PASSWORD_CHANGE_REQUIRED_PATH = "/account/password-required";
+
+const APP_USER_COLUMNS_BASE = "id, role, is_active, name, email, login_id, password_change_required_at";
+const APP_USER_COLUMNS_WITH_FLAG = `${APP_USER_COLUMNS_BASE}, is_personal_notes_owner`;
 
 // is_personal_notes_owner 컬럼(마이그레이션 07)이 아직 없을 때만 쓰는 레거시 판정식.
 // 컬럼이 생기면 이 폴백은 사용되지 않고 정확한 플래그 매칭으로 승격된다.
@@ -44,6 +48,8 @@ function normalizeAppUser(
     role: data.role as AppRole,
     is_active: Boolean(data.is_active),
     name: (data.name as string | null) ?? null,
+    login_id: typeof data.login_id === "string" ? data.login_id : null,
+    password_change_required_at: typeof data.password_change_required_at === "string" ? data.password_change_required_at : null,
     is_personal_notes_owner: isOwner,
   };
 }
@@ -67,7 +73,7 @@ export function canReadByRole(role: string) {
 }
 
 export function canWrite(appUser: AppUserRow | null) {
-  return Boolean(appUser && appUser.is_active && canWriteByRole(appUser.role));
+  return Boolean(appUser?.is_active && !appUser.password_change_required_at && canWriteByRole(appUser.role));
 }
 
 export function canAccessChairboardByRole(role: string) {
@@ -75,12 +81,12 @@ export function canAccessChairboardByRole(role: string) {
 }
 
 export function canAccessChairboard(appUser: AppUserRow | null) {
-  return Boolean(appUser && appUser.is_active && canAccessChairboardByRole(appUser.role));
+  return Boolean(appUser?.is_active && !appUser.password_change_required_at && canAccessChairboardByRole(appUser.role));
 }
 
 export function canAccessPersonalNotes(appUser: AppUserRow | null) {
   // 부분 문자열(name/email includes) 대신 전용 플래그로 정확히 판정한다.
-  return Boolean(appUser?.is_active && appUser.is_personal_notes_owner);
+  return Boolean(appUser?.is_active && !appUser.password_change_required_at && appUser.is_personal_notes_owner);
 }
 
 type UsersReader = {
@@ -143,7 +149,7 @@ async function resolveAppUser(
   return readAppUserByAdminClient(user.id);
 }
 
-export async function requireSession(): Promise<SessionContext> {
+export async function requireSession({ allowRequiredPasswordChange = false } = {}): Promise<SessionContext> {
   const supabase = await createSupabaseServerClient();
   const {
     data: { user },
@@ -163,6 +169,10 @@ export async function requireSession(): Promise<SessionContext> {
   if (!appUser.is_active || !canReadByRole(appUser.role)) {
     await supabase.auth.signOut();
     redirect("/login?error=권한이 없는 계정입니다.");
+  }
+
+  if (appUser.password_change_required_at && !allowRequiredPasswordChange) {
+    redirect(PASSWORD_CHANGE_REQUIRED_PATH);
   }
 
   return { user, appUser, supabase };
@@ -214,7 +224,7 @@ export async function getRouteHandlerSession() {
     return { supabase, user: null, appUser: null };
   }
 
-  if (!appUser.is_active || !canReadByRole(appUser.role)) {
+  if (!appUser.is_active || !canReadByRole(appUser.role) || appUser.password_change_required_at) {
     return { supabase, user: null, appUser };
   }
 

@@ -63,7 +63,11 @@ function makeToken(expiresAt) {
   return `${encode({ alg: "HS256", typ: "JWT" })}.${encode({ sub: "00000000-0000-4000-8000-000000000001", exp: expiresAt, role: "authenticated" })}.test-signature`;
 }
 
-function harness({ remembered, expired = false, initialSession = false, padding = 0, failPassword = false, failRefresh = false, failLogout = false, active = true } = {}) {
+function harness({
+  remembered, expired = false, initialSession = false, padding = 0, failPassword = false,
+  failRefresh = false, failLogout = false, active = true, passwordChangeRequired = false,
+  failPasswordUpdate = false,
+} = {}) {
   const now = Math.floor(Date.now() / 1000);
   const user = {
     id: "00000000-0000-4000-8000-000000000001",
@@ -81,11 +85,16 @@ function harness({ remembered, expired = false, initialSession = false, padding 
     token_type: "bearer",
     user,
   };
-  const profile = { id: user.id, name: "테스트", email: user.email, role: "admin", is_active: active, is_personal_notes_owner: false };
+  const profile = {
+    id: user.id, name: "테스트", email: user.email, login_id: "test", role: "admin", is_active: active,
+    password_change_required_at: passwordChangeRequired ? "2026-12-21T00:00:00Z" : null,
+    is_personal_notes_owner: false,
+  };
   const calls = [];
-  const fetch = async (input) => {
+  const fetch = async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input.url);
-    calls.push({ path: url.pathname, grant: url.searchParams.get("grant_type"), scope: url.searchParams.get("scope") });
+    const method = init?.method ?? input.method ?? "GET";
+    calls.push({ path: url.pathname, method, grant: url.searchParams.get("grant_type"), scope: url.searchParams.get("scope") });
     if (url.pathname === "/auth/v1/token") {
       if ((url.searchParams.get("grant_type") === "password" && failPassword) ||
           (url.searchParams.get("grant_type") === "refresh_token" && failRefresh)) {
@@ -93,7 +102,12 @@ function harness({ remembered, expired = false, initialSession = false, padding 
       }
       return Response.json(session);
     }
-    if (url.pathname === "/auth/v1/user") return Response.json(user);
+    if (url.pathname === "/auth/v1/user") {
+      if (method === "PUT" && failPasswordUpdate) {
+        return Response.json({ msg: "Test password update failed" }, { status: 422 });
+      }
+      return Response.json(user);
+    }
     if (url.pathname === "/auth/v1/logout") {
       if (failLogout) return Response.json({ msg: "Test auth service unavailable" }, { status: 500 });
       return new Response(null, { status: 204 });
@@ -128,10 +142,27 @@ function harness({ remembered, expired = false, initialSession = false, padding 
     },
     "@/lib/supabase/admin": {
       createSupabaseAdminClient: () => ({
-        from: () => ({
-          select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: profile }) }) }),
-          insert: async () => ({ error: null }),
-        }),
+        from: () => {
+          function profileQuery(update) {
+            const filters = [];
+            const query = {
+              eq: (key, value) => { filters.push([key, value]); return query; },
+              select: () => query,
+              maybeSingle: async () => ({
+                data: filters.every(([key, value]) => profile[key] === value)
+                  ? Object.assign(profile, update)
+                  : null,
+                error: null,
+              }),
+            };
+            return query;
+          }
+          return {
+            select: () => profileQuery(),
+            update: (values) => profileQuery(values),
+            insert: async () => ({ error: null }),
+          };
+        },
       }),
     },
   });
@@ -141,14 +172,14 @@ function harness({ remembered, expired = false, initialSession = false, padding 
   return { load, store, calls, request, user };
 }
 
-async function signIn(app, rememberLogin) {
+async function signIn(app, rememberLogin, expectedPath = "/attendance/print") {
   const data = new FormData();
-  data.set("email", "auth-test@example.invalid");
+  data.set("loginId", " TEST ");
   data.set("password", "test-password-not-a-real-credential");
   data.set("next", "/attendance/print");
   if (rememberLogin) data.set("rememberLogin", "on");
   await assert.rejects(app.load("app/login/actions.ts").signInAction(data),
-    (error) => error.redirectUrl === "/attendance/print");
+    (error) => error.redirectUrl === expectedPath);
 }
 
 function liveAuthCookies(cookies) {
@@ -184,12 +215,64 @@ test("remembered login stores all chunks and the HttpOnly preference for 30 days
 test("failed login does not write a remembered preference or authentication cookies", async () => {
   const app = harness({ failPassword: true });
   const data = new FormData();
-  data.set("email", "auth-test@example.invalid");
+  data.set("loginId", "test");
   data.set("password", "invalid-test-password");
   data.set("rememberLogin", "on");
   await assert.rejects(app.load("app/login/actions.ts").signInAction(data),
     (error) => error.redirectUrl.startsWith("/login?error="));
   assert.equal(app.store.writes.length, 0);
+});
+
+test("unknown and inactive IDs use the same login error without creating a session", async () => {
+  const results = [];
+  for (const [loginId, active] of [["unknown", true], ["test", false]]) {
+    const app = harness({ active });
+    const data = new FormData();
+    data.set("loginId", loginId);
+    data.set("password", "test-password-not-a-real-credential");
+    await assert.rejects(app.load("app/login/actions.ts").signInAction(data), (error) => {
+      results.push(error.redirectUrl);
+      return error.redirectUrl.startsWith("/login?error=");
+    });
+    assert.equal(app.store.writes.length, 0);
+  }
+  assert.equal(results[0], results[1]);
+});
+
+test("temporary password sign-in redirects to password setup even with a requested deep link", async () => {
+  const app = harness({ passwordChangeRequired: true });
+  await signIn(app, true, "/account/password-required");
+  assert.ok(liveAuthCookies(app.store.writes).length > 0);
+});
+
+test("pending password change blocks pages, APIs, and role checks until setup", async () => {
+  const app = harness({ initialSession: true, remembered: true, passwordChangeRequired: true });
+  const auth = app.load("lib/auth/session.ts");
+  await assert.rejects(auth.requireSession(), (error) => error.redirectUrl === "/account/password-required");
+  const setup = await auth.requireSession({ allowRequiredPasswordChange: true });
+  assert.equal(setup.appUser.login_id, "test");
+  assert.equal(auth.canWrite(setup.appUser), false);
+  assert.equal(auth.canAccessChairboard(setup.appUser), false);
+  const route = await auth.getRouteHandlerSession();
+  assert.equal(route.user, null);
+});
+
+test("only a successful password update clears the required-change gate", async () => {
+  for (const failPasswordUpdate of [true, false]) {
+    const app = harness({ initialSession: true, passwordChangeRequired: true, failPasswordUpdate });
+    const form = new FormData();
+    form.set("currentPassword", "test-previous-password!");
+    form.set("password", "test-new-password!");
+    form.set("confirmPassword", "test-new-password!");
+    await assert.rejects(app.load("app/(admin)/account/password/actions.ts").updateCurrentPasswordAction(form),
+      (error) => failPasswordUpdate
+        ? error.redirectUrl?.startsWith("/account/password-required?level=error")
+        : error.redirectUrl === "/dashboard");
+    assert.ok(app.calls.some(({ path, method }) => path === "/auth/v1/user" && method === "PUT"));
+    const route = await app.load("lib/auth/session.ts").getRouteHandlerSession();
+    assert.equal(Boolean(route.user), !failPasswordUpdate);
+    assert.equal(Boolean(route.appUser.password_change_required_at), failPasswordUpdate);
+  }
 });
 
 test("server client renews an expired remembered session with the saved policy", async () => {

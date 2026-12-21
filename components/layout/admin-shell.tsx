@@ -19,13 +19,13 @@ function getInitials(name: string) {
 export function AdminShell({
   children,
   userDisplayName,
-  userEmail,
+  userLoginId,
   canWrite,
   canAccessPersonalNotes,
 }: {
   children: React.ReactNode;
   userDisplayName: string;
-  userEmail: string;
+  userLoginId: string;
   canWrite: boolean;
   canAccessPersonalNotes: boolean;
 }) {
@@ -76,8 +76,8 @@ export function AdminShell({
           <div className="hidden shrink-0 items-center gap-3 xl:flex">
             <div className="text-right">
               <p className="text-sm font-semibold text-slate-900">{userDisplayName}</p>
-              <p className="text-[10px] font-semibold uppercase tracking-[0.22em] text-slate-500">
-                {userEmail ? userEmail : "ADMIN"}
+              <p className="text-[10px] font-semibold tracking-[0.12em] text-slate-500">
+                {userLoginId}
               </p>
             </div>
             <div className="flex h-10 w-10 items-center justify-center rounded-full border-2 border-white bg-slate-800 text-xs font-bold text-white shadow-sm">
