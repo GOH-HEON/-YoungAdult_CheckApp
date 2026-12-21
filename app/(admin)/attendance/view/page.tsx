@@ -48,6 +48,17 @@ type AttendanceRecordRow = {
   members: (MemberRow & { archived_at: string | null }) | null;
 };
 
+const NEW_DEPARTMENT_VIEW_START = "2026-12-20";
+const NEW_DEPARTMENT_CHECK_START = "2026-12-26";
+
+function departmentDateForView(meetingDate: string) {
+  if (meetingDate >= NEW_DEPARTMENT_VIEW_START && meetingDate < NEW_DEPARTMENT_CHECK_START) {
+    return NEW_DEPARTMENT_CHECK_START;
+  }
+
+  return meetingDate;
+}
+
 function compareGenderOrder(a: "형제" | "자매", b: "형제" | "자매") {
   if (a === b) {
     return 0;
@@ -90,7 +101,7 @@ export default async function AttendanceViewPage({ searchParams }: AttendanceVie
       .eq("is_active", true)
       .order("name"),
     supabase.from("departments").select("id, name"),
-    loadDepartmentHistory(supabase, fromDate),
+    loadDepartmentHistory(supabase, departmentDateForView(fromDate)),
   ]);
 
   const preferredMeetingTypeId = ((meetingTypes as MeetingTypeRow[] | null) ?? []).find(
@@ -163,7 +174,7 @@ export default async function AttendanceViewPage({ searchParams }: AttendanceVie
     const byDepartment = new Map<number | null, { member: MemberRow; dates: Set<string> }>();
 
     for (const date of archivedAttendanceDates.get(member.id) ?? rosterDates) {
-      const datedMember = memberDepartmentOnDate(member, date, departmentHistory);
+      const datedMember = memberDepartmentOnDate(member, departmentDateForView(date), departmentHistory);
       const row = byDepartment.get(datedMember.department_id) ?? { member: datedMember, dates: new Set<string>() };
       row.dates.add(date);
       byDepartment.set(datedMember.department_id, row);
@@ -197,7 +208,7 @@ export default async function AttendanceViewPage({ searchParams }: AttendanceVie
     <div className="space-y-6">
       <PageTitle
         title="출석 조회"
-        description="시작일~종료일 범위에서 날짜별 출석 상태를 한 번에 조회합니다."
+        description="날짜별 출석 상태를 조회합니다. 2026년 12월 20일부터는 새 부서 기준으로 표시합니다."
       />
 
       <form className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 md:grid-cols-5">
