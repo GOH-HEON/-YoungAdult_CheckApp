@@ -1,5 +1,10 @@
+import Form from "next/form";
 import Link from "next/link";
+import { Suspense } from "react";
+
 import { AttendancePeriodLinks } from "@/components/attendance/attendance-period-links";
+import { DepartmentSelect } from "@/components/attendance/department-select";
+import { TableSkeleton } from "@/components/ui/content-skeleton";
 import { PageTitle } from "@/components/ui/page-title";
 import { loadDepartmentHistory, memberDepartmentOnDate } from "@/lib/attendance/department-history";
 import { departmentDateForView, includesMeetingTypeYear, meetingTypeYear, resolveAttendancePeriod } from "@/lib/attendance/reporting-period";
@@ -86,15 +91,11 @@ export default async function AttendanceViewPage({ searchParams }: AttendanceVie
     defaultTo: formatDateInputValue(),
   });
 
-  const [{ data: meetingTypes }, { data: departments }, departmentHistory] = await Promise.all([
-    supabase
-      .from("meeting_types")
-      .select("id, name")
-      .order("name")
-      .returns<MeetingTypeRow[]>(),
-    supabase.from("departments").select("id, name"),
-    loadDepartmentHistory(supabase, departmentDateForView(fromDate)),
-  ]);
+  const { data: meetingTypes } = await supabase
+    .from("meeting_types")
+    .select("id, name")
+    .order("name")
+    .returns<MeetingTypeRow[]>();
 
   const unclassifiedTypeIds = (meetingTypes ?? [])
     .filter((meetingType) => !meetingTypeYear(meetingType.name))
@@ -115,42 +116,127 @@ export default async function AttendanceViewPage({ searchParams }: AttendanceVie
   const selectedMeetingTypeId = (requestedMeetingType ?? preferredMeetingType ?? availableMeetingTypes[0])?.id ?? 0;
   const selectedDepartmentId = Number.parseInt(params.departmentId ?? "", 10);
 
-  let meetings: MeetingRow[] = [];
-  let members: MemberRow[] = [];
-  let records: AttendanceRecordRow[] = [];
+  const data = loadAttendanceViewData(supabase, fromDate, toDate, selectedMeetingTypeId, selectedDepartmentId);
+  const filterKey = JSON.stringify([fromDate, toDate, selectedMeetingTypeId, selectedDepartmentId]);
 
-  if (selectedMeetingTypeId && fromDate && toDate) {
-    const [{ data: meetingData }, { data: memberData }] = await Promise.all([
+  return (
+    <div className="space-y-6">
+      <PageTitle
+        title="출석 조회"
+        description="날짜별 출석 상태를 조회합니다. 2026년 12월 20일부터는 새 부서 기준으로 표시합니다."
+      />
+
+      <AttendancePeriodLinks
+        href="/attendance/view"
+        periodParameter="period"
+        selectedKey={selectedPeriodKey}
+        label="출석 조회 연도"
+        params={selectedMeetingTypeId ? { meetingTypeId: String(selectedMeetingTypeId) } : {}}
+      />
+
+      <Form action="/attendance/view" scroll={false} key={selectedPeriodKey} className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 md:grid-cols-5">
+        <input type="hidden" name="period" value={selectedPeriodKey} />
+        <label className="space-y-1 text-sm">
+          <span className="font-medium text-slate-700">모임 종류</span>
+          <select
+            name="meetingTypeId"
+            defaultValue={selectedMeetingTypeId ? String(selectedMeetingTypeId) : ""}
+            className="w-full rounded-lg border border-slate-300 px-3 py-2"
+          >
+            {availableMeetingTypes.length === 0 ? <option value="">해당 기간의 모임 종류가 없습니다.</option> : null}
+            {availableMeetingTypes.map((meetingType) => (
+              <option key={meetingType.id} value={meetingType.id}>
+                {meetingType.name}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="space-y-1 text-sm">
+          <span className="font-medium text-slate-700">시작일</span>
+          <input
+            name="from"
+            type="date"
+            defaultValue={fromDate}
+            min={period?.from}
+            max={toDate}
+            className="w-full rounded-lg border border-slate-300 px-3 py-2"
+          />
+        </label>
+
+        <label className="space-y-1 text-sm">
+          <span className="font-medium text-slate-700">종료일</span>
+          <input
+            name="to"
+            type="date"
+            defaultValue={toDate}
+            min={fromDate}
+            max={period?.to}
+            className="w-full rounded-lg border border-slate-300 px-3 py-2"
+          />
+        </label>
+
+        <Suspense
+          key={filterKey}
+          fallback={<DepartmentSelect name="departmentId" selectedId={selectedDepartmentId} />}
+        >
+          <AttendanceDepartments data={data} selectedDepartmentId={selectedDepartmentId} />
+        </Suspense>
+
+        <div className="flex items-end">
+          <button type="submit" className="w-full rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white">
+            조회
+          </button>
+        </div>
+      </Form>
+
+      <Suspense key={filterKey} fallback={<TableSkeleton label="출석 기록을 불러오는 중입니다." />}>
+        <AttendanceResults data={data} canManage={canManage} selectedMeetingTypeId={selectedMeetingTypeId} />
+      </Suspense>
+    </div>
+  );
+}
+
+async function loadAttendanceViewData(
+  supabase: ReturnType<typeof createPageReadClient>,
+  fromDate: string,
+  toDate: string,
+  selectedMeetingTypeId: number,
+  selectedDepartmentId: number,
+) {
+  const hasMeetingFilter = Boolean(selectedMeetingTypeId && fromDate && toDate);
+  const [{ data: departments }, departmentHistory, { data: meetingData }, { data: memberData }] = await Promise.all([
+    supabase.from("departments").select("id, name"),
+    loadDepartmentHistory(supabase, departmentDateForView(fromDate)),
+    hasMeetingFilter
+      ? supabase
+          .from("meetings")
+          .select("id, meeting_date")
+          .eq("meeting_type_id", selectedMeetingTypeId)
+          .gte("meeting_date", fromDate)
+          .lte("meeting_date", toDate)
+          .order("meeting_date", { ascending: true })
+      : { data: [] },
+    hasMeetingFilter
+      ? supabase
+          .from("members")
+          .select("id, name, gender, department_id, departments(name)")
+          .eq("is_active", true)
+          .order("name")
+      : { data: [] },
+  ]);
+
+  const meetings = (meetingData as MeetingRow[] | null) ?? [];
+  const members = (memberData as MemberRow[] | null) ?? [];
+  const recordChunks = await Promise.all(
+    meetings.map((meeting) =>
       supabase
-        .from("meetings")
-        .select("id, meeting_date")
-        .eq("meeting_type_id", selectedMeetingTypeId)
-        .gte("meeting_date", fromDate)
-        .lte("meeting_date", toDate)
-        .order("meeting_date", { ascending: true }),
-      supabase
-        .from("members")
-        .select("id, name, gender, department_id, departments(name)")
-        .eq("is_active", true)
-        .order("name"),
-    ]);
-
-    meetings = (meetingData as MeetingRow[] | null) ?? [];
-    members = (memberData as MemberRow[] | null) ?? [];
-
-    if (meetings.length > 0) {
-      const recordChunks = await Promise.all(
-        meetings.map((meeting) =>
-          supabase
-            .from("attendance_records")
-            .select("meeting_id, member_id, status, note, members(id, name, gender, department_id, archived_at, departments(name))")
-            .eq("meeting_id", meeting.id),
-        ),
-      );
-
-      records = recordChunks.flatMap((chunk) => (chunk.data as AttendanceRecordRow[] | null) ?? []);
-    }
-  }
+        .from("attendance_records")
+        .select("meeting_id, member_id, status, note, members(id, name, gender, department_id, archived_at, departments(name))")
+        .eq("meeting_id", meeting.id),
+    ),
+  );
+  const records = recordChunks.flatMap((chunk) => (chunk.data as AttendanceRecordRow[] | null) ?? []);
 
   const statusMap = new Map<string, { status: string; note: string | null }>();
   const membersById = new Map(members.map((member) => [member.id, member]));
@@ -207,86 +293,32 @@ export default async function AttendanceViewPage({ searchParams }: AttendanceVie
       return a.name.localeCompare(b.name, "ko");
     });
 
+  return { meetings, statusMap, sortedDepartments, filteredSortedRows };
+}
+
+async function AttendanceDepartments({
+  data,
+  selectedDepartmentId,
+}: {
+  data: ReturnType<typeof loadAttendanceViewData>;
+  selectedDepartmentId: number;
+}) {
+  const { sortedDepartments } = await data;
+  return <DepartmentSelect name="departmentId" selectedId={selectedDepartmentId} departments={sortedDepartments} />;
+}
+
+async function AttendanceResults({
+  data,
+  canManage,
+  selectedMeetingTypeId,
+}: {
+  data: ReturnType<typeof loadAttendanceViewData>;
+  canManage: boolean;
+  selectedMeetingTypeId: number;
+}) {
+  const { meetings, statusMap, filteredSortedRows } = await data;
   return (
     <div className="space-y-6">
-      <PageTitle
-        title="출석 조회"
-        description="날짜별 출석 상태를 조회합니다. 2026년 12월 20일부터는 새 부서 기준으로 표시합니다."
-      />
-
-      <AttendancePeriodLinks
-        href="/attendance/view"
-        periodParameter="period"
-        selectedKey={selectedPeriodKey}
-        label="출석 조회 연도"
-        params={selectedMeetingTypeId ? { meetingTypeId: String(selectedMeetingTypeId) } : {}}
-      />
-
-      <form key={selectedPeriodKey} className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 md:grid-cols-5">
-        <input type="hidden" name="period" value={selectedPeriodKey} />
-        <label className="space-y-1 text-sm">
-          <span className="font-medium text-slate-700">모임 종류</span>
-          <select
-            name="meetingTypeId"
-            defaultValue={selectedMeetingTypeId ? String(selectedMeetingTypeId) : ""}
-            className="w-full rounded-lg border border-slate-300 px-3 py-2"
-          >
-              {availableMeetingTypes.length === 0 ? <option value="">해당 기간의 모임 종류가 없습니다.</option> : null}
-              {availableMeetingTypes.map((meetingType) => (
-              <option key={meetingType.id} value={meetingType.id}>
-                {meetingType.name}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="space-y-1 text-sm">
-          <span className="font-medium text-slate-700">시작일</span>
-          <input
-            name="from"
-            type="date"
-            defaultValue={fromDate}
-            min={period?.from}
-            max={toDate}
-            className="w-full rounded-lg border border-slate-300 px-3 py-2"
-          />
-        </label>
-
-        <label className="space-y-1 text-sm">
-          <span className="font-medium text-slate-700">종료일</span>
-          <input
-            name="to"
-            type="date"
-            defaultValue={toDate}
-            min={fromDate}
-            max={period?.to}
-            className="w-full rounded-lg border border-slate-300 px-3 py-2"
-          />
-        </label>
-
-        <label className="space-y-1 text-sm">
-          <span className="font-medium text-slate-700">소속부서</span>
-          <select
-            name="departmentId"
-            defaultValue={!Number.isNaN(selectedDepartmentId) ? String(selectedDepartmentId) : ""}
-            className="w-full rounded-lg border border-slate-300 px-3 py-2"
-          >
-            <option value="">전체</option>
-            {sortedDepartments.map((department) => (
-              <option key={department.id} value={department.id}>
-                {department.name}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <div className="flex items-end">
-          <button type="submit" className="w-full rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white">
-            조회
-          </button>
-        </div>
-      </form>
-
       {meetings.length === 0 ? (
         <p className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-600">
           해당 기간/모임 종류의 모임 데이터가 없습니다.

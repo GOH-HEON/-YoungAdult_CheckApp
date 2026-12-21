@@ -1,6 +1,8 @@
 import Link from "next/link";
+import { Suspense } from "react";
 
 import { AverageAttendanceChart, DailyAttendanceChart } from "@/components/reports/attendance-report-charts";
+import { ChartsSkeleton, TableSkeleton } from "@/components/ui/content-skeleton";
 import { Icon } from "@/components/ui/icon";
 import { loadDepartmentHistory, memberDepartmentOnDate } from "@/lib/attendance/department-history";
 import { canWrite, createPageReadClient, requireSession } from "@/lib/auth/session";
@@ -97,32 +99,56 @@ export default async function DashboardPage() {
   const supabase = createPageReadClient(appUser, session.supabase);
   const canManage = canWrite(appUser);
 
-  const today = new Date();
-  const dailyFrom = new Date(today);
-  dailyFrom.setDate(today.getDate() - 60);
-  const monthlyFrom = new Date(today.getFullYear(), today.getMonth() - 11, 1);
+  return (
+    <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-8">
+      <section className="space-y-4">
+        <h2 className="text-3xl font-bold tracking-tight text-slate-950">2027년 청년회</h2>
 
+        <div className="grid gap-5 sm:grid-cols-3">
+          <ActionCard
+            href={canManage ? "/attendance/check" : "/attendance/view"}
+            title={canManage ? "출석 체크" : "출석 현황"}
+            description={canManage ? "오늘 출석을 빠르게 기록합니다." : "날짜별 출석 상태를 확인합니다."}
+            icon={<Icon name="attendance" className="h-5 w-5" filled />}
+          />
+          <ActionCard
+            href="/attendance/view"
+            title="출석 조회"
+            description="이전 출석 기록과 비율을 확인합니다."
+            icon={<Icon name="view-attendance" className="h-5 w-5" />}
+          />
+          <ActionCard
+            href="/reports"
+            title="리포트"
+            description="월별 성장과 유지율 흐름을 살펴봅니다."
+            icon={<Icon name="reports" className="h-5 w-5" />}
+          />
+        </div>
+      </section>
+
+      <Suspense fallback={<TableSkeleton label="최근 청년회 출석정보를 불러오는 중입니다." columns={7} />}>
+        <RecentAttendance supabase={supabase} />
+      </Suspense>
+
+      <Suspense fallback={<ChartsSkeleton label="대시보드 출석 그래프를 불러오는 중입니다." />}>
+        <DashboardAttendanceCharts supabase={supabase} />
+      </Suspense>
+    </div>
+  );
+}
+
+async function RecentAttendance({ supabase }: { supabase: ReturnType<typeof createPageReadClient> }) {
   let departmentAttendanceSummary: AttendanceSummary[] = [];
   let genderAttendanceSummary: AttendanceSummary[] = [];
 
-  const [{ data: activeMembers }, { data: recentMeetings }, attendanceData] = await Promise.all([
+  const [{ data: activeMembers }, { data: recentMeetings }] = await Promise.all([
     supabase.from("members").select("id, gender, department_id, departments(name)").eq("is_active", true),
     supabase
       .from("meetings")
       .select("id, meeting_date, title, meeting_types(name)")
       .order("meeting_date", { ascending: false })
       .limit(20),
-    loadAttendanceData(supabase, formatDateInputValue(monthlyFrom), formatDateInputValue(today)).catch((error: unknown) => {
-      console.error("Failed to load dashboard attendance data:", error);
-      return null;
-    }),
   ]);
-
-  const { dateSeries, monthSeries } = buildAttendanceCountSeries(
-    attendanceData?.meetings ?? [],
-    attendanceData?.records ?? [],
-    formatDateInputValue(dailyFrom),
-  );
 
   const meetingRows = (recentMeetings as MeetingRow[] | null) ?? [];
   const latestYouthMeeting = meetingRows.find(isYouthMeeting) ?? null;
@@ -188,73 +214,64 @@ export default async function DashboardPage() {
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-8">
-      <section className="space-y-4">
-        <h2 className="text-3xl font-bold tracking-tight text-slate-950">2027년 청년회</h2>
-
-        <div className="grid gap-5 sm:grid-cols-3">
-          <ActionCard
-            href={canManage ? "/attendance/check" : "/attendance/view"}
-            title={canManage ? "출석 체크" : "출석 현황"}
-            description={canManage ? "오늘 출석을 빠르게 기록합니다." : "날짜별 출석 상태를 확인합니다."}
-            icon={<Icon name="attendance" className="h-5 w-5" filled />}
-          />
-          <ActionCard
-            href="/attendance/view"
-            title="출석 조회"
-            description="이전 출석 기록과 비율을 확인합니다."
-            icon={<Icon name="view-attendance" className="h-5 w-5" />}
-          />
-          <ActionCard
-            href="/reports"
-            title="리포트"
-            description="월별 성장과 유지율 흐름을 살펴봅니다."
-            icon={<Icon name="reports" className="h-5 w-5" />}
-          />
+    <section className="overflow-hidden rounded-2xl border border-slate-100 bg-white shadow-[0_4px_20px_-2px_rgba(15,23,42,0.05)]">
+      <div className="flex flex-col gap-1 border-b border-slate-100 px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 className="text-xl font-semibold tracking-tight text-slate-950">최근 청년회 출석정보</h2>
+          <p className="text-sm text-slate-500">
+            {latestYouthMeeting
+              ? `${latestYouthMeeting.title} · ${formatDate(latestYouthMeeting.meeting_date)}`
+              : "최근 청년회 모임 기록이 없습니다."}
+          </p>
         </div>
-      </section>
+        <Link href="/reports" className="text-sm font-semibold text-[#2563eb] transition hover:text-[#1d4ed8]">
+          리포트 보기
+        </Link>
+      </div>
 
-      <section className="overflow-hidden rounded-2xl border border-slate-100 bg-white shadow-[0_4px_20px_-2px_rgba(15,23,42,0.05)]">
-        <div className="flex flex-col gap-1 border-b border-slate-100 px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h2 className="text-xl font-semibold tracking-tight text-slate-950">최근 청년회 출석정보</h2>
-            <p className="text-sm text-slate-500">
-              {latestYouthMeeting
-                ? `${latestYouthMeeting.title} · ${formatDate(latestYouthMeeting.meeting_date)}`
-                : "최근 청년회 모임 기록이 없습니다."}
-            </p>
-          </div>
-          <Link href="/reports" className="text-sm font-semibold text-[#2563eb] transition hover:text-[#1d4ed8]">
-            리포트 보기
-          </Link>
-        </div>
-
-        {latestYouthMeeting ? (
-          <div className="grid gap-0 lg:grid-cols-2">
-            <AttendanceSummaryTable title="부서별" rows={departmentAttendanceSummary} />
-            <AttendanceSummaryTable title="형제/자매별" rows={genderAttendanceSummary} />
-          </div>
-        ) : (
-          <div className="px-6 py-8 text-sm text-slate-500">표시할 출석정보가 없습니다.</div>
-        )}
-      </section>
-
-      {attendanceData ? (
-        <div className="grid gap-4 xl:grid-cols-2">
-          <DailyAttendanceChart series={dateSeries} unit="명" periodLabel="최근 60일" />
-          <AverageAttendanceChart
-            title="월별 평균 출석 인원"
-            series={monthSeries}
-            unit="명"
-            periodLabel="최근 12개월 · 해당 월 모임당 평균 인원"
-          />
+      {latestYouthMeeting ? (
+        <div className="grid gap-0 lg:grid-cols-2">
+          <AttendanceSummaryTable title="부서별" rows={departmentAttendanceSummary} />
+          <AttendanceSummaryTable title="형제/자매별" rows={genderAttendanceSummary} />
         </div>
       ) : (
-        <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
-          출석 인원 통계를 불러오지 못했습니다.
-        </p>
+        <div className="px-6 py-8 text-sm text-slate-500">표시할 출석정보가 없습니다.</div>
       )}
+    </section>
+  );
+}
+
+async function DashboardAttendanceCharts({ supabase }: { supabase: ReturnType<typeof createPageReadClient> }) {
+  const today = new Date();
+  const dailyFrom = new Date(today);
+  dailyFrom.setDate(today.getDate() - 60);
+  const monthlyFrom = new Date(today.getFullYear(), today.getMonth() - 11, 1);
+
+  const attendanceData = await loadAttendanceData(supabase, formatDateInputValue(monthlyFrom), formatDateInputValue(today)).catch((error: unknown) => {
+    console.error("Failed to load dashboard attendance data:", error);
+    return null;
+  });
+
+  const { dateSeries, monthSeries } = buildAttendanceCountSeries(
+    attendanceData?.meetings ?? [],
+    attendanceData?.records ?? [],
+    formatDateInputValue(dailyFrom),
+  );
+
+  return attendanceData ? (
+    <div className="grid gap-4 xl:grid-cols-2">
+      <DailyAttendanceChart series={dateSeries} unit="명" periodLabel="최근 60일" />
+      <AverageAttendanceChart
+        title="월별 평균 출석 인원"
+        series={monthSeries}
+        unit="명"
+        periodLabel="최근 12개월 · 해당 월 모임당 평균 인원"
+      />
     </div>
+  ) : (
+    <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
+      출석 인원 통계를 불러오지 못했습니다.
+    </p>
   );
 }
 
