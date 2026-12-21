@@ -1,21 +1,18 @@
+import { AttendancePeriodLinks } from "@/components/attendance/attendance-period-links";
 import { PageTitle } from "@/components/ui/page-title";
 import { PrintTrigger } from "@/components/ui/print-trigger";
 import { loadDepartmentHistory, memberDepartmentOnDate } from "@/lib/attendance/department-history";
+import { ATTENDANCE_ENTRY_PERIODS, loadEntryMeetingTypes, resolveAttendanceEntryDate, selectEntryMeetingType } from "@/lib/attendance/entry-period";
 import { createPageReadClient, requireSession } from "@/lib/auth/session";
 import { compareDepartmentName } from "@/lib/utils/department-order";
-import { formatDateInputValue } from "@/lib/utils/format";
 
 type AttendancePrintPageProps = {
   searchParams: Promise<{
     meetingTypeId?: string;
     meetingDate?: string;
+    period?: string;
     departmentId?: string;
   }>;
-};
-
-type MeetingTypeRow = {
-  id: number;
-  name: string;
 };
 
 type DepartmentRow = {
@@ -111,10 +108,11 @@ export default async function AttendancePrintPage({ searchParams }: AttendancePr
   const params = await searchParams;
   const session = await requireSession();
   const supabase = createPageReadClient(session.appUser, session.supabase);
-  const selectedMeetingDate = params.meetingDate ?? formatDateInputValue();
+  const entryDate = resolveAttendanceEntryDate({ requestedDate: params.meetingDate, periodKey: params.period });
+  const { date: selectedMeetingDate, period, selectedKey } = entryDate;
 
-  const [{ data: meetingTypes }, { data: departments }, { data: members }, departmentHistory] = await Promise.all([
-    supabase.from("meeting_types").select("id, name").eq("is_active", true).order("name"),
+  const [meetingTypes, { data: departments }, { data: members }, departmentHistory] = await Promise.all([
+    loadEntryMeetingTypes(supabase, entryDate),
     supabase.from("departments").select("id, name"),
     supabase
       .from("members")
@@ -124,17 +122,10 @@ export default async function AttendancePrintPage({ searchParams }: AttendancePr
     loadDepartmentHistory(supabase, selectedMeetingDate),
   ]);
 
-  const preferredMeetingTypeId = ((meetingTypes as MeetingTypeRow[] | null) ?? []).find(
-    (meetingType) => meetingType.name === "청년회 모임",
-  )?.id;
-  const selectedMeetingTypeId = Number(
-    params.meetingTypeId ?? preferredMeetingTypeId ?? meetingTypes?.[0]?.id ?? 0,
-  );
+  const selectedMeetingType = selectEntryMeetingType(meetingTypes, params.meetingTypeId);
+  const selectedMeetingTypeId = selectedMeetingType?.id;
+  const meetingTypeUnavailable = Boolean(params.meetingTypeId && !selectedMeetingType);
   const selectedDepartmentId = Number.parseInt(params.departmentId ?? "", 10);
-
-  const selectedMeetingType = ((meetingTypes as MeetingTypeRow[] | null) ?? []).find(
-    (meetingType) => meetingType.id === selectedMeetingTypeId,
-  );
 
   const membersById = new Map(((members as MemberRow[] | null) ?? []).map((member) => [member.id, member]));
   const attendanceMap = new Map<string, AttendanceRecordRow>();
@@ -237,8 +228,21 @@ export default async function AttendancePrintPage({ searchParams }: AttendancePr
         />
       </div>
 
+      <div className="no-print">
+        <AttendancePeriodLinks
+          href="/attendance/print"
+          periodParameter="period"
+          selectedKey={selectedKey}
+          label="출석부 인쇄 연도"
+          params={{}}
+          periods={ATTENDANCE_ENTRY_PERIODS}
+          customLabel="날짜 직접 선택"
+        />
+      </div>
+
       <section className="no-print rounded-xl border border-slate-200 bg-slate-50 p-4">
-        <form className="grid gap-3 md:grid-cols-5">
+        <form key={selectedKey} className="grid gap-3 md:grid-cols-5">
+          <input type="hidden" name="period" value={selectedKey} />
           <label className="space-y-1 text-sm">
             <span className="font-medium text-slate-700">모임 종류</span>
             <select
@@ -246,7 +250,8 @@ export default async function AttendancePrintPage({ searchParams }: AttendancePr
               defaultValue={selectedMeetingTypeId ? String(selectedMeetingTypeId) : ""}
               className="w-full rounded-lg border border-slate-300 px-3 py-2"
             >
-              {(meetingTypes as MeetingTypeRow[] | null)?.map((meetingType) => (
+              {meetingTypes.length === 0 ? <option value="">해당 기간의 모임 종류가 없습니다.</option> : null}
+              {meetingTypes.map((meetingType) => (
                 <option key={meetingType.id} value={meetingType.id}>
                   {meetingType.name}
                 </option>
@@ -260,6 +265,9 @@ export default async function AttendancePrintPage({ searchParams }: AttendancePr
               name="meetingDate"
               type="date"
               defaultValue={selectedMeetingDate}
+              min={period?.from}
+              max={period?.to}
+              required
               className="w-full rounded-lg border border-slate-300 px-3 py-2"
             />
           </label>
@@ -289,13 +297,19 @@ export default async function AttendancePrintPage({ searchParams }: AttendancePr
             </button>
           </div>
 
-          <div className="flex items-end">
-            <PrintTrigger label="A4 인쇄" className="w-full rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white" />
-          </div>
+          {!meetingTypeUnavailable ? (
+            <div className="flex items-end">
+              <PrintTrigger label="A4 인쇄" className="w-full rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white" />
+            </div>
+          ) : null}
         </form>
       </section>
 
-      {departmentGroups.length === 0 ? (
+      {meetingTypeUnavailable ? (
+        <p role="alert" className="no-print rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          선택한 날짜에 해당하는 모임 종류를 다시 선택해 주세요.
+        </p>
+      ) : departmentGroups.length === 0 ? (
         <p className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-600">
           인쇄할 명단이 없습니다. 필터 조건을 확인해 주세요.
         </p>

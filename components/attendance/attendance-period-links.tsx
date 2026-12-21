@@ -8,16 +8,20 @@ export function AttendancePeriodLinks({
   selectedKey,
   label,
   params,
+  periods = ATTENDANCE_PERIODS,
+  customLabel = "기간 직접 조회",
 }: {
   href: string;
   periodParameter: string;
   selectedKey: string;
   label: string;
   params: Record<string, string>;
+  periods?: readonly { key: string; label: string }[];
+  customLabel?: string;
 }) {
   return (
     <nav aria-label={label} className="flex flex-wrap gap-2">
-      {[...ATTENDANCE_PERIODS, { key: "custom", label: "기간 직접 조회" }].map(({ key, label: periodLabel }) => {
+      {[...periods, { key: "custom", label: customLabel }].map(({ key, label: periodLabel }) => {
         const search = new URLSearchParams({ ...params, [periodParameter]: key });
         const isSelected = key === selectedKey;
 

@@ -1,7 +1,7 @@
 import { normalizeDateRange } from "@/lib/utils/date-range";
 
 const NEW_DEPARTMENT_VIEW_START = "2026-12-20";
-const NEW_DEPARTMENT_CHECK_START = "2026-12-26";
+export const NEW_DEPARTMENT_CHECK_START = "2026-12-26";
 
 export const ATTENDANCE_PERIODS = [
   { key: "2026", label: "2026년 · 이전 부서", from: "2026-01-01", to: "2026-12-19" },
