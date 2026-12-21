@@ -9,23 +9,21 @@ import { Icon } from "@/components/ui/icon";
 type NavChild = {
   href: string;
   label: string;
-  icon: "members" | "newcomer" | "plus-user" | "attendance" | "view-attendance" | "reports" | "events" | "history";
+  icon: "members" | "newcomer" | "plus-user" | "attendance" | "view-attendance" | "reports";
   requiresWrite?: boolean;
-  requiresChairboard?: boolean;
-  requiresPersonalNotes?: boolean;
 };
 
 type NavEntry = {
   href?: string;
   label: string;
-  icon: "dashboard" | "events" | "members" | "attendance" | "reports" | "settings";
+  icon: "dashboard" | "members" | "attendance" | "reports" | "history" | "settings";
   requiresWrite?: boolean;
+  requiresPersonalNotes?: boolean;
   children?: NavChild[];
 };
 
 const navEntries: NavEntry[] = [
   { href: "/dashboard", label: "대시보드", icon: "dashboard" },
-  { href: "/calendar", label: "교회일정", icon: "events" },
   {
     label: "인원관리",
     icon: "members",
@@ -44,17 +42,8 @@ const navEntries: NavEntry[] = [
       { href: "/attendance/print", label: "출석부 인쇄", icon: "reports" },
     ],
   },
-  {
-    label: "교제내용 기록",
-    icon: "events",
-    children: [
-      { href: "/leaders", label: "임원모임 기록", icon: "events" },
-      { href: "/chairboard", label: "회장단 메모", icon: "events", requiresChairboard: true },
-      { href: "/personal-notes", label: "기타 메모", icon: "events", requiresPersonalNotes: true },
-      { href: "/login-history", label: "접속 기록", icon: "history", requiresPersonalNotes: true },
-    ],
-  },
   { href: "/reports", label: "리포트", icon: "reports" },
+  { href: "/login-history", label: "접속 기록", icon: "history", requiresPersonalNotes: true },
   { href: "/settings", label: "설정", icon: "settings", requiresWrite: true },
 ];
 
@@ -66,29 +55,6 @@ function isActivePath(pathname: string, href: string) {
   return pathname === href || pathname.startsWith(`${href}/`);
 }
 
-function getVisibleChildren(
-  children: NavChild[] | undefined,
-  canWrite: boolean,
-  canAccessChairboard: boolean,
-  canAccessPersonalNotes: boolean,
-) {
-  return (children ?? []).filter((child) => {
-    if (child.requiresWrite && !canWrite) {
-      return false;
-    }
-
-    if (child.requiresChairboard && !canAccessChairboard) {
-      return false;
-    }
-
-    if (child.requiresPersonalNotes && !canAccessPersonalNotes) {
-      return false;
-    }
-
-    return true;
-  });
-}
-
 function getTopMenuClass(active: boolean) {
   return [
     "inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-semibold leading-none transition",
@@ -98,21 +64,21 @@ function getTopMenuClass(active: boolean) {
 
 export function AdminNav({
   canWrite,
-  canAccessChairboard,
   canAccessPersonalNotes,
 }: {
   canWrite: boolean;
-  canAccessChairboard: boolean;
   canAccessPersonalNotes: boolean;
 }) {
   const pathname = usePathname();
   const [openMenu, setOpenMenu] = useState<string | null>(null);
-  const visibleEntries = navEntries.filter((entry) => !entry.requiresWrite || canWrite);
+  const visibleEntries = navEntries.filter(
+    (entry) => (!entry.requiresWrite || canWrite) && (!entry.requiresPersonalNotes || canAccessPersonalNotes),
+  );
 
   return (
-    <nav aria-label="관리자 메뉴" className="flex min-w-0 flex-1 flex-nowrap items-center gap-0.5">
+    <nav aria-label="관리자 메뉴" className="relative flex min-w-0 flex-1 flex-wrap items-center gap-x-0.5">
       {visibleEntries.map((entry) => {
-        const children = getVisibleChildren(entry.children, canWrite, canAccessChairboard, canAccessPersonalNotes);
+        const children = (entry.children ?? []).filter((child) => !child.requiresWrite || canWrite);
         const active = entry.href
           ? isActivePath(pathname, entry.href)
           : children.some((child) => isActivePath(pathname, child.href));
@@ -121,7 +87,7 @@ export function AdminNav({
           return (
             <div
               key={entry.label}
-              className="relative shrink-0 py-2"
+              className="shrink-0 py-2 sm:relative"
               onMouseEnter={() => setOpenMenu(entry.label)}
               onMouseLeave={() => setOpenMenu(null)}
             >
@@ -137,7 +103,7 @@ export function AdminNav({
 
               <div
                 className={[
-                  "absolute left-0 top-full z-40 min-w-56 rounded-xl border border-slate-200 bg-white p-2 shadow-[0_18px_45px_-18px_rgba(15,23,42,0.35)] transition",
+                  "absolute inset-x-0 z-40 mt-2 rounded-xl border border-slate-200 bg-white p-2 shadow-[0_18px_45px_-18px_rgba(15,23,42,0.35)] transition sm:right-auto sm:top-full sm:mt-0 sm:w-56",
                   openMenu === entry.label ? "visible opacity-100" : "invisible opacity-0",
                 ].join(" ")}
               >

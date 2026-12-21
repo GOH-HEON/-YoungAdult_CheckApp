@@ -21,14 +21,12 @@ export function AdminShell({
   userDisplayName,
   userEmail,
   canWrite,
-  canAccessChairboard,
   canAccessPersonalNotes,
 }: {
   children: React.ReactNode;
   userDisplayName: string;
   userEmail: string;
   canWrite: boolean;
-  canAccessChairboard: boolean;
   canAccessPersonalNotes: boolean;
 }) {
   const initials = getInitials(userDisplayName);
@@ -72,7 +70,6 @@ export function AdminShell({
 
           <AdminNav
             canWrite={canWrite}
-            canAccessChairboard={canAccessChairboard}
             canAccessPersonalNotes={canAccessPersonalNotes}
           />
 
