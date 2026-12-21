@@ -37,11 +37,6 @@ export type MeetingTypeSeriesPoint = {
   attendanceRate: number;
 };
 
-export type MonthlySeriesPoint = {
-  month: string;
-  attendanceRate: number;
-};
-
 export type AbsenceSummaryPoint = {
   memberId: string;
   memberName: string;
@@ -84,15 +79,7 @@ export type ScoreOverview = {
   highestScore: number;
 };
 
-export function buildDateSeries(
-  meetings: MeetingData[],
-  records: AttendanceRecordData[],
-  totalTargetMembers: number,
-): DateSeriesPoint[] {
-  if (meetings.length === 0 || totalTargetMembers <= 0) {
-    return [];
-  }
-
+function countAttendanceByMeeting(records: AttendanceRecordData[]) {
   const positiveCountByMeeting = new Map<string, number>();
 
   records.forEach((record) => {
@@ -103,6 +90,19 @@ export function buildDateSeries(
     positiveCountByMeeting.set(record.meeting_id, (positiveCountByMeeting.get(record.meeting_id) ?? 0) + 1);
   });
 
+  return positiveCountByMeeting;
+}
+
+export function buildDateSeries(
+  meetings: MeetingData[],
+  records: AttendanceRecordData[],
+  totalTargetMembers: number,
+): DateSeriesPoint[] {
+  if (meetings.length === 0 || totalTargetMembers <= 0) {
+    return [];
+  }
+
+  const positiveCountByMeeting = countAttendanceByMeeting(records);
   const base = meetings.map((meeting) => {
     const attended = positiveCountByMeeting.get(meeting.id) ?? 0;
     const attendanceRate = (attended / totalTargetMembers) * 100;
@@ -111,27 +111,26 @@ export function buildDateSeries(
       date: meeting.meeting_date,
       meetingType: meeting.meeting_type_name,
       attendanceRate: Number(attendanceRate.toFixed(2)),
-      trendLine: 0,
     };
   });
 
-  return addTrendLine(base);
+  return addTrendLine(base, (point) => point.attendanceRate);
 }
 
-function addTrendLine(points: DateSeriesPoint[]) {
+function addTrendLine<T>(points: T[], valueOf: (point: T) => number): (T & { trendLine: number })[] {
   if (points.length === 0) {
-    return points;
+    return [];
   }
 
   const n = points.length;
   const xMean = (n - 1) / 2;
-  const yMean = points.reduce((acc, point) => acc + point.attendanceRate, 0) / n;
+  const yMean = points.reduce((acc, point) => acc + valueOf(point), 0) / n;
 
   let numerator = 0;
   let denominator = 0;
 
   points.forEach((point, index) => {
-    numerator += (index - xMean) * (point.attendanceRate - yMean);
+    numerator += (index - xMean) * (valueOf(point) - yMean);
     denominator += (index - xMean) ** 2;
   });
 
@@ -153,14 +152,37 @@ export function buildMeetingTypeSeries(
     .map(({ group, attendanceRate }) => ({ meetingType: group, attendanceRate }));
 }
 
-export function buildMonthlySeries(
+export function buildAttendanceCountSeries(
   meetings: MeetingData[],
   records: AttendanceRecordData[],
-  totalTargetMembers: number,
-): MonthlySeriesPoint[] {
-  return buildAverageRates(meetings, records, totalTargetMembers, (meeting) => meeting.meeting_date.slice(0, 7))
-    .map(({ group, attendanceRate }) => ({ month: group, attendanceRate }))
-    .sort((a, b) => a.month.localeCompare(b.month));
+  dailyFromDate: string,
+) {
+  const counts = countAttendanceByMeeting(records);
+  const daily: { date: string; value: number }[] = [];
+  const monthly = new Map<string, { total: number; meetings: number }>();
+
+  for (const meeting of meetings) {
+    const attendance = counts.get(meeting.id) ?? 0;
+    const month = meeting.meeting_date.slice(0, 7);
+    const current = monthly.get(month) ?? { total: 0, meetings: 0 };
+    current.total += attendance;
+    current.meetings += 1;
+    monthly.set(month, current);
+
+    if (meeting.meeting_date >= dailyFromDate) {
+      daily.push({ date: meeting.meeting_date, value: attendance });
+    }
+  }
+
+  return {
+    dateSeries: addTrendLine(daily, (point) => point.value),
+    monthSeries: [...monthly]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([label, { total, meetings: meetingCount }]) => ({
+        label,
+        value: Number((total / meetingCount).toFixed(1)),
+      })),
+  };
 }
 
 function buildAverageRates(

@@ -1,11 +1,11 @@
 import Link from "next/link";
 
-import { AverageAttendanceRateChart, DailyAttendanceRateChart } from "@/components/reports/attendance-report-charts";
+import { AverageAttendanceChart, DailyAttendanceChart } from "@/components/reports/attendance-report-charts";
 import { Icon } from "@/components/ui/icon";
 import { loadDepartmentHistory, memberDepartmentOnDate } from "@/lib/attendance/department-history";
 import { canWrite, createPageReadClient, requireSession } from "@/lib/auth/session";
 import { loadAttendanceData } from "@/lib/reports/attendance-data";
-import { buildDateSeries, buildMonthlySeries } from "@/lib/reports/attendance-stats";
+import { buildAttendanceCountSeries } from "@/lib/reports/attendance-stats";
 import { compareDepartmentName } from "@/lib/utils/department-order";
 import { formatDate, formatDateInputValue } from "@/lib/utils/format";
 
@@ -105,8 +105,8 @@ export default async function DashboardPage() {
   let departmentAttendanceSummary: AttendanceSummary[] = [];
   let genderAttendanceSummary: AttendanceSummary[] = [];
 
-  const [{ data: activeMembers, count: activeMemberCount }, { data: recentMeetings }, attendanceData] = await Promise.all([
-    supabase.from("members").select("id, gender, department_id, departments(name)", { count: "exact" }).eq("is_active", true),
+  const [{ data: activeMembers }, { data: recentMeetings }, attendanceData] = await Promise.all([
+    supabase.from("members").select("id, gender, department_id, departments(name)").eq("is_active", true),
     supabase
       .from("meetings")
       .select("id, meeting_date, title, meeting_types(name)")
@@ -118,15 +118,11 @@ export default async function DashboardPage() {
     }),
   ]);
 
-  const summaryMeetings = attendanceData?.meetings ?? [];
-  const summaryRecords = attendanceData?.records ?? [];
-  const dailyFromDate = formatDateInputValue(dailyFrom);
-  const dateSeries = buildDateSeries(
-    summaryMeetings.filter((meeting) => meeting.meeting_date >= dailyFromDate),
-    summaryRecords,
-    activeMemberCount ?? 0,
+  const { dateSeries, monthSeries } = buildAttendanceCountSeries(
+    attendanceData?.meetings ?? [],
+    attendanceData?.records ?? [],
+    formatDateInputValue(dailyFrom),
   );
-  const monthSeries = buildMonthlySeries(summaryMeetings, summaryRecords, activeMemberCount ?? 0);
 
   const meetingRows = (recentMeetings as MeetingRow[] | null) ?? [];
   const latestYouthMeeting = meetingRows.find(isYouthMeeting) ?? null;
@@ -245,16 +241,17 @@ export default async function DashboardPage() {
 
       {attendanceData ? (
         <div className="grid gap-4 xl:grid-cols-2">
-          <DailyAttendanceRateChart dateSeries={dateSeries} periodLabel="최근 60일" />
-          <AverageAttendanceRateChart
-            title="월별 평균 출석률"
-            series={monthSeries.map(({ month, attendanceRate }) => ({ label: month, attendanceRate }))}
-            periodLabel="최근 12개월 · 해당 월 모임별 출석률 평균"
+          <DailyAttendanceChart series={dateSeries} unit="명" periodLabel="최근 60일" />
+          <AverageAttendanceChart
+            title="월별 평균 출석 인원"
+            series={monthSeries}
+            unit="명"
+            periodLabel="최근 12개월 · 해당 월 모임당 평균 인원"
           />
         </div>
       ) : (
         <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
-          출석률 통계를 불러오지 못했습니다.
+          출석 인원 통계를 불러오지 못했습니다.
         </p>
       )}
     </div>
