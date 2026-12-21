@@ -144,23 +144,18 @@ export async function deleteMemberAction(formData: FormData) {
   }
 
   const { supabase } = await requireAdminSession();
+  const { data, error } = await supabase.rpc("delete_member_with_attendance", { p_member_id: memberId });
 
-  const { error: deleteAttendanceError } = await supabase
-    .from("attendance_records")
-    .delete()
-    .eq("member_id", memberId);
-
-  if (deleteAttendanceError) {
-    redirectMembers(`삭제 실패(출석기록 정리): ${deleteAttendanceError.message}`, "error");
+  if (data === "has_campaign_participation") {
+    redirectMembers("캠페인 기록이 있는 명단입니다. 출석 대상에서 제외하려면 비활성으로 변경해 주세요.", "error");
   }
 
-  const { error: deleteMemberError } = await supabase
-    .from("members")
-    .delete()
-    .eq("id", memberId);
+  if (data === "not_found") {
+    redirectMembers("삭제 대상 형제/자매를 찾을 수 없습니다.", "error");
+  }
 
-  if (deleteMemberError) {
-    redirectMembers(`삭제 실패: ${deleteMemberError.message}`, "error");
+  if (error || data !== "deleted") {
+    redirectMembers("명단을 삭제하지 못했습니다. 다시 시도해 주세요.", "error");
   }
 
   revalidatePath("/members");
