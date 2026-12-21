@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { signInAction } from "@/app/login/actions";
+import { LoginFormStatus } from "@/app/login/login-form-status";
 import { hasSupabaseEnv, hasSupabaseServiceRoleEnv } from "@/lib/supabase/env";
 import { sanitizeRedirectPath } from "@/lib/utils/format";
 
@@ -33,58 +34,60 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
           </p>
         ) : null}
 
-        <form action={signInAction} className="mt-6 space-y-4">
+        <form action={signInAction} className="mt-6">
           <input name="next" type="hidden" value={nextPath} />
-          <div>
-            <label className="mb-1 block text-sm font-medium text-slate-700" htmlFor="loginId">
-              아이디
-            </label>
-            <input
-              id="loginId"
-              name="loginId"
-              type="text"
-              autoComplete="username"
-              autoCapitalize="none"
-              maxLength={32}
-              required
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-800"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-sm font-medium text-slate-700" htmlFor="password">
-              비밀번호
-            </label>
-            <input
-              id="password"
-              name="password"
-              type="password"
-              autoComplete="current-password"
-              placeholder="********"
-              required
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-800"
-            />
-          </div>
-          <div className="space-y-1.5">
-            <label className="flex items-center gap-2 text-sm text-slate-700">
+          <LoginFormStatus>
+            <div>
+              <label className="mb-1 block text-sm font-medium text-slate-700" htmlFor="loginId">
+                아이디
+              </label>
               <input
-                name="rememberLogin"
-                type="checkbox"
-                aria-describedby="remember-login-help"
-                className="h-4 w-4 rounded border-slate-300 accent-slate-900"
+                id="loginId"
+                name="loginId"
+                type="text"
+                autoComplete="username"
+                autoCapitalize="none"
+                maxLength={32}
+                required
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-800"
               />
-              이 기기에서 로그인 상태 유지
-            </label>
-            <p id="remember-login-help" className="text-xs leading-relaxed text-slate-500">
-              개인 기기에서만 선택하세요. 마지막 로그인 상태 갱신 후 30일 동안 유지합니다.
-            </p>
-          </div>
-          <button
-            type="submit"
-            disabled={!hasEnv}
-            className="w-full rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
-          >
-            로그인
-          </button>
+            </div>
+            <div>
+              <label className="mb-1 block text-sm font-medium text-slate-700" htmlFor="password">
+                비밀번호
+              </label>
+              <input
+                id="password"
+                name="password"
+                type="password"
+                autoComplete="current-password"
+                placeholder="********"
+                required
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-800"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="flex items-center gap-2 text-sm text-slate-700">
+                <input
+                  name="rememberLogin"
+                  type="checkbox"
+                  aria-describedby="remember-login-help"
+                  className="h-4 w-4 rounded border-slate-300 accent-slate-900"
+                />
+                이 기기에서 로그인 상태 유지
+              </label>
+              <p id="remember-login-help" className="text-xs leading-relaxed text-slate-500">
+                개인 기기에서만 선택하세요. 마지막 로그인 상태 갱신 후 30일 동안 유지합니다.
+              </p>
+            </div>
+            <button
+              type="submit"
+              disabled={!hasEnv}
+              className="w-full rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
+            >
+              로그인
+            </button>
+          </LoginFormStatus>
         </form>
 
         <Link
