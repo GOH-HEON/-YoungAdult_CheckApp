@@ -45,6 +45,7 @@ type AttendanceRecordRow = {
   member_id: string;
   status: "정상출석" | "지각" | "결석" | "행사";
   note: string | null;
+  members: (MemberRow & { archived_at: string | null }) | null;
 };
 
 function compareGenderOrder(a: "형제" | "자매", b: "형제" | "자매") {
@@ -128,7 +129,7 @@ export default async function AttendanceViewPage({ searchParams }: AttendanceVie
         meetings.map((meeting) =>
           supabase
             .from("attendance_records")
-            .select("meeting_id, member_id, status, note")
+            .select("meeting_id, member_id, status, note, members(id, name, gender, department_id, archived_at, departments(name))")
             .eq("meeting_id", meeting.id),
         ),
       );
@@ -138,18 +139,30 @@ export default async function AttendanceViewPage({ searchParams }: AttendanceVie
   }
 
   const statusMap = new Map<string, { status: string; note: string | null }>();
+  const membersById = new Map(members.map((member) => [member.id, member]));
+  const meetingDatesById = new Map(meetings.map((meeting) => [meeting.id, meeting.meeting_date]));
+  const archivedAttendanceDates = new Map<string, Set<string>>();
+
   records.forEach((record) => {
     statusMap.set(`${record.member_id}||${record.meeting_id}`, {
       status: record.status,
       note: record.note,
     });
+
+    const date = meetingDatesById.get(record.meeting_id);
+    if (record.members?.archived_at && date) {
+      membersById.set(record.member_id, record.members);
+      const dates = archivedAttendanceDates.get(record.member_id) ?? new Set<string>();
+      dates.add(date);
+      archivedAttendanceDates.set(record.member_id, dates);
+    }
   });
 
   const rosterDates = meetings.length > 0 ? [...new Set(meetings.map((meeting) => meeting.meeting_date))] : [toDate];
-  const rosterRows = members.flatMap((member) => {
+  const rosterRows = [...membersById.values()].flatMap((member) => {
     const byDepartment = new Map<number | null, { member: MemberRow; dates: Set<string> }>();
 
-    for (const date of rosterDates) {
+    for (const date of archivedAttendanceDates.get(member.id) ?? rosterDates) {
       const datedMember = memberDepartmentOnDate(member, date, departmentHistory);
       const row = byDepartment.get(datedMember.department_id) ?? { member: datedMember, dates: new Set<string>() };
       row.dates.add(date);

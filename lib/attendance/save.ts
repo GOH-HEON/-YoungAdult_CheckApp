@@ -46,6 +46,24 @@ export async function saveAttendanceRecords({
     throw new AttendanceSaveError("요청 형식이 올바르지 않습니다.");
   }
 
+  const memberIds = [...new Set(input.rows.map((row) => row.memberId))];
+  const batchSize = 100;
+  for (let offset = 0; offset < memberIds.length; offset += batchSize) {
+    const { data, error } = await supabase
+      .from("members")
+      .select("id")
+      .not("archived_at", "is", null)
+      .in("id", memberIds.slice(offset, offset + batchSize))
+      .limit(1);
+
+    if (error) {
+      throw new AttendanceSaveError("출석 대상 명단을 확인하지 못했습니다.");
+    }
+    if (data.length > 0) {
+      throw new AttendanceSaveError("명단에서 제외된 인원이 포함되어 있습니다. 화면을 새로 고치거나 최신 출석 양식을 받아 주세요.");
+    }
+  }
+
   let resolvedMeetingTypeId = meetingTypeId;
   let meetingTypeName = "";
 

@@ -16,6 +16,7 @@ export default async function EditMemberPage({
         .from("members")
         .select("id, name, gender, birth_year, salvation_date, phone, department_id, is_active")
         .eq("id", id)
+        .is("archived_at", null)
         .maybeSingle(),
       supabase.from("departments").select("id, name").eq("is_active", true).order("name"),
     ]);

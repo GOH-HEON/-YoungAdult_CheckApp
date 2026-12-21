@@ -100,13 +100,19 @@ export async function updateMemberAction(formData: FormData) {
   const payload = parsed.payload;
 
   const { supabase } = await requireAdminSession();
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from("members")
     .update(payload)
-    .eq("id", memberId);
+    .eq("id", memberId)
+    .is("archived_at", null)
+    .select("id")
+    .maybeSingle();
 
   if (error) {
     redirectMembers(`명단 수정 실패: ${error.message}`, "error");
+  }
+  if (!data) {
+    redirectMembers("수정할 형제/자매 정보를 찾을 수 없습니다.", "error");
   }
 
   revalidatePath("/members");
@@ -123,13 +129,19 @@ export async function toggleMemberActiveAction(formData: FormData) {
   }
 
   const { supabase } = await requireAdminSession();
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from("members")
     .update({ is_active: !isActive })
-    .eq("id", memberId);
+    .eq("id", memberId)
+    .is("archived_at", null)
+    .select("id")
+    .maybeSingle();
 
   if (error) {
     redirectMembers(`상태 변경 실패: ${error.message}`, "error");
+  }
+  if (!data) {
+    redirectMembers("대상 형제/자매를 찾을 수 없습니다.", "error");
   }
 
   revalidatePath("/members");
@@ -138,30 +150,60 @@ export async function toggleMemberActiveAction(formData: FormData) {
 
 export async function deleteMemberAction(formData: FormData) {
   const memberId = cleanText(formData.get("id"));
+  const deleteAttendance = formData.get("deleteAttendance");
 
   if (!memberId) {
     redirectMembers("삭제 대상 형제/자매를 찾을 수 없습니다.", "error");
   }
+  if (deleteAttendance !== "yes" && deleteAttendance !== "no") {
+    redirectMembers("출석 기록의 삭제 여부를 선택해 주세요.", "error");
+  }
 
   const { supabase } = await requireAdminSession();
-  const { data, error } = await supabase.rpc("delete_member_with_attendance", { p_member_id: memberId });
+  let message: string;
 
-  if (data === "has_campaign_participation") {
-    redirectMembers("캠페인 기록이 있는 명단입니다. 출석 대상에서 제외하려면 비활성으로 변경해 주세요.", "error");
-  }
+  if (deleteAttendance === "yes") {
+    const { data, error } = await supabase.rpc("delete_member_with_attendance", { p_member_id: memberId });
 
-  if (data === "not_found") {
-    redirectMembers("삭제 대상 형제/자매를 찾을 수 없습니다.", "error");
-  }
+    if (data === "has_campaign_participation") {
+      redirectMembers("캠페인 기록이 있는 명단입니다. 기록을 보존하고 명단에서만 제외하려면 ‘아니오’를 선택해 주세요.", "error");
+    }
 
-  if (error || data !== "deleted") {
-    redirectMembers("명단을 삭제하지 못했습니다. 다시 시도해 주세요.", "error");
+    if (data === "not_found") {
+      redirectMembers("삭제 대상 형제/자매를 찾을 수 없습니다.", "error");
+    }
+
+    if (error || data !== "deleted") {
+      redirectMembers("명단을 삭제하지 못했습니다. 다시 시도해 주세요.", "error");
+    }
+
+    message = "명단과 출석 기록을 함께 삭제했습니다.";
+  } else {
+    const { data, error } = await supabase
+      .from("members")
+      .update({ is_active: false, archived_at: new Date().toISOString() })
+      .eq("id", memberId)
+      .is("archived_at", null)
+      .select("id")
+      .maybeSingle();
+
+    if (error) {
+      redirectMembers("명단에서 제외하지 못했습니다. 다시 시도해 주세요.", "error");
+    }
+    if (!data) {
+      redirectMembers("명단에서 제외할 형제/자매를 찾을 수 없습니다.", "error");
+    }
+
+    message = "명단에서 제외했습니다. 과거 출석 기록은 계속 조회할 수 있습니다.";
   }
 
   revalidatePath("/members");
+  revalidatePath("/newcomers");
   revalidatePath("/attendance/check");
   revalidatePath("/attendance/view");
+  revalidatePath("/attendance/print");
   revalidatePath("/dashboard");
   revalidatePath("/reports");
-  redirectMembers("형제/자매 명단이 완전히 삭제되었습니다.");
+  revalidatePath("/reports/score");
+  redirectMembers(message);
 }

@@ -46,8 +46,9 @@ export default async function NewcomersPage({ searchParams }: NewcomersPageProps
       supabase
         .from("newcomer_profiles")
         .select(
-          "id, inviter_name, notes, registered_at, members(id, name, gender, birth_year, salvation_date, phone, departments(name))",
+          "id, inviter_name, notes, registered_at, members!inner(id, name, gender, birth_year, salvation_date, phone, departments(name))",
         )
+        .is("members.archived_at", null)
         .order("registered_at", { ascending: false })
         .limit(30),
     ]);

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { PageTitle } from "@/components/ui/page-title";
-import { deleteMemberAction, toggleMemberActiveAction } from "@/app/(admin)/members/actions";
+import { toggleMemberActiveAction } from "@/app/(admin)/members/actions";
+import { MemberDeleteDialog } from "@/components/members/member-delete-dialog";
 import { canWrite, createPageReadClient, requireSession } from "@/lib/auth/session";
 import { compareDepartmentName } from "@/lib/utils/department-order";
 import { formatDate, maskPhone } from "@/lib/utils/format";
@@ -55,6 +56,7 @@ export default async function MembersPage({ searchParams }: MembersPageProps) {
   let membersQuery = supabase
     .from("members")
     .select("id, name, gender, birth_year, salvation_date, phone, is_active, department_id, departments(name)")
+    .is("archived_at", null)
     .order("name");
 
   if (q) {
@@ -247,15 +249,7 @@ export default async function MembersPage({ searchParams }: MembersPageProps) {
                           {member.is_active ? "비활성" : "활성"}
                         </button>
                       </form>
-                      <form action={deleteMemberAction}>
-                        <input type="hidden" name="id" value={member.id} />
-                        <button
-                          type="submit"
-                          className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700"
-                        >
-                          삭제
-                        </button>
-                      </form>
+                      <MemberDeleteDialog memberId={member.id} memberName={member.name} />
                     </div>
                   </td>
                 ) : null}

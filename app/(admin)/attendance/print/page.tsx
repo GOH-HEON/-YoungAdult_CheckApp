@@ -37,6 +37,7 @@ type AttendanceRecordRow = {
   member_id: string;
   status: "정상출석" | "지각" | "결석" | "행사";
   note: string | null;
+  members: (MemberRow & { archived_at: string | null }) | null;
 };
 
 type SheetMember = {
@@ -131,28 +132,11 @@ export default async function AttendancePrintPage({ searchParams }: AttendancePr
   );
   const selectedDepartmentId = Number.parseInt(params.departmentId ?? "", 10);
 
-  const normalizedMembers = ((members as MemberRow[] | null) ?? [])
-    .map((member) => memberDepartmentOnDate(member, selectedMeetingDate, departmentHistory))
-    .map<SheetMember>((member) => ({
-      id: member.id,
-      name: member.name,
-      gender: member.gender,
-      departmentId: member.department_id,
-      departmentName: member.departments?.name ?? "미지정",
-    }));
-
-  const filteredMembers = normalizedMembers.filter((member) => {
-    if (Number.isNaN(selectedDepartmentId)) {
-      return true;
-    }
-
-    return member.departmentId === selectedDepartmentId;
-  });
-
   const selectedMeetingType = ((meetingTypes as MeetingTypeRow[] | null) ?? []).find(
     (meetingType) => meetingType.id === selectedMeetingTypeId,
   );
 
+  const membersById = new Map(((members as MemberRow[] | null) ?? []).map((member) => [member.id, member]));
   const attendanceMap = new Map<string, AttendanceRecordRow>();
   if (selectedMeetingTypeId && selectedMeetingDate) {
     const { data: meeting } = await supabase
@@ -165,14 +149,31 @@ export default async function AttendancePrintPage({ searchParams }: AttendancePr
     if (meeting) {
       const { data: records } = await supabase
         .from("attendance_records")
-        .select("member_id, status, note")
+        .select("member_id, status, note, members(id, name, gender, department_id, archived_at, departments(name))")
         .eq("meeting_id", meeting.id);
 
       ((records as AttendanceRecordRow[] | null) ?? []).forEach((record) => {
         attendanceMap.set(record.member_id, record);
+        if (record.members?.archived_at) {
+          membersById.set(record.member_id, record.members);
+        }
       });
     }
   }
+
+  const normalizedMembers = [...membersById.values()]
+    .map((member) => memberDepartmentOnDate(member, selectedMeetingDate, departmentHistory))
+    .map<SheetMember>((member) => ({
+      id: member.id,
+      name: member.name,
+      gender: member.gender,
+      departmentId: member.department_id,
+      departmentName: member.departments?.name ?? "미지정",
+    }));
+
+  const filteredMembers = normalizedMembers.filter(
+    (member) => Number.isNaN(selectedDepartmentId) || member.departmentId === selectedDepartmentId,
+  );
 
   const groupsMap = new Map<string, DepartmentSheetGroup>();
   filteredMembers.forEach((member) => {
