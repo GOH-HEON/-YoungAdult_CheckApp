@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { PageTitle } from "@/components/ui/page-title";
+import { loadDepartmentHistory, memberDepartmentOnDate } from "@/lib/attendance/department-history";
 import { canWrite, createPageReadClient, requireSession } from "@/lib/auth/session";
 import { compareDepartmentName } from "@/lib/utils/department-order";
 import { normalizeDateRange } from "@/lib/utils/date-range";
@@ -33,6 +34,7 @@ type MemberRow = {
   id: string;
   name: string;
   gender: "형제" | "자매";
+  department_id: number | null;
   departments: {
     name: string;
   } | null;
@@ -73,13 +75,21 @@ export default async function AttendanceViewPage({ searchParams }: AttendanceVie
   const supabase = createPageReadClient(appUser, session.supabase);
   const canManage = canWrite(appUser);
 
-  const [{ data: meetingTypes }, { data: departments }] = await Promise.all([
+  const { from: fromDate, to: toDate } = normalizeDateRange({
+    fromCandidate: params.from,
+    toCandidate: params.to,
+    defaultFrom: subtractDays(28),
+    defaultTo: formatDateInputValue(),
+  });
+
+  const [{ data: meetingTypes }, { data: departments }, departmentHistory] = await Promise.all([
     supabase
       .from("meeting_types")
       .select("id, name")
       .eq("is_active", true)
       .order("name"),
     supabase.from("departments").select("id, name"),
+    loadDepartmentHistory(supabase, fromDate),
   ]);
 
   const preferredMeetingTypeId = ((meetingTypes as MeetingTypeRow[] | null) ?? []).find(
@@ -89,12 +99,6 @@ export default async function AttendanceViewPage({ searchParams }: AttendanceVie
     params.meetingTypeId ?? preferredMeetingTypeId ?? meetingTypes?.[0]?.id ?? 0,
   );
   const selectedDepartmentId = Number.parseInt(params.departmentId ?? "", 10);
-  const { from: fromDate, to: toDate } = normalizeDateRange({
-    fromCandidate: params.from,
-    toCandidate: params.to,
-    defaultFrom: subtractDays(28),
-    defaultTo: formatDateInputValue(),
-  });
 
   let meetings: MeetingRow[] = [];
   let members: MemberRow[] = [];
@@ -111,7 +115,7 @@ export default async function AttendanceViewPage({ searchParams }: AttendanceVie
         .order("meeting_date", { ascending: true }),
       supabase
         .from("members")
-        .select("id, name, gender, departments(name)")
+        .select("id, name, gender, department_id, departments(name)")
         .eq("is_active", true)
         .order("name"),
     ]);
@@ -141,23 +145,28 @@ export default async function AttendanceViewPage({ searchParams }: AttendanceVie
     });
   });
 
-  const sortedDepartments = [...((departments as DepartmentRow[] | null) ?? [])].sort((a, b) =>
-    compareDepartmentName(a.name, b.name),
-  );
-  const departmentIdByName = new Map(sortedDepartments.map((department) => [department.name, department.id]));
+  const rosterDates = meetings.length > 0 ? [...new Set(meetings.map((meeting) => meeting.meeting_date))] : [toDate];
+  const rosterRows = members.flatMap((member) => {
+    const byDepartment = new Map<number | null, { member: MemberRow; dates: Set<string> }>();
 
-  const filteredSortedMembers = [...members]
-    .filter((member) => {
-      if (Number.isNaN(selectedDepartmentId)) {
-        return true;
-      }
+    for (const date of rosterDates) {
+      const datedMember = memberDepartmentOnDate(member, date, departmentHistory);
+      const row = byDepartment.get(datedMember.department_id) ?? { member: datedMember, dates: new Set<string>() };
+      row.dates.add(date);
+      byDepartment.set(datedMember.department_id, row);
+    }
 
-      const memberDepartmentId = member.departments?.name
-        ? departmentIdByName.get(member.departments.name)
-        : null;
-      return memberDepartmentId === selectedDepartmentId;
-    })
-    .sort((a, b) => {
+    return [...byDepartment.values()];
+  });
+
+  const rosterDepartmentIds = new Set(rosterRows.map(({ member }) => member.department_id));
+  const sortedDepartments = ((departments as DepartmentRow[] | null) ?? [])
+    .filter((department) => rosterDepartmentIds.has(department.id) || department.id === selectedDepartmentId)
+    .sort((a, b) => compareDepartmentName(a.name, b.name));
+
+  const filteredSortedRows = rosterRows
+    .filter(({ member }) => Number.isNaN(selectedDepartmentId) || member.department_id === selectedDepartmentId)
+    .sort(({ member: a }, { member: b }) => {
       const depDiff = compareDepartmentName(a.departments?.name ?? null, b.departments?.name ?? null);
       if (depDiff !== 0) {
         return depDiff;
@@ -269,12 +278,16 @@ export default async function AttendanceViewPage({ searchParams }: AttendanceVie
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 bg-white">
-              {filteredSortedMembers.map((member) => (
-                <tr key={member.id}>
+              {filteredSortedRows.map(({ member, dates }) => (
+                <tr key={`${member.id}-${member.department_id}`}>
                   <td className="px-3 py-2 font-medium text-slate-900 whitespace-nowrap">{member.name}</td>
                   <td className="px-3 py-2 whitespace-nowrap">{member.gender}</td>
                   <td className="px-3 py-2 whitespace-nowrap">{member.departments?.name ?? "-"}</td>
                   {meetings.map((meeting) => {
+                    if (!dates.has(meeting.meeting_date)) {
+                      return <td key={meeting.id} className="px-3 py-2 text-slate-400">—</td>;
+                    }
+
                     const item = statusMap.get(`${member.id}||${meeting.id}`);
                     const status = item?.status ?? null;
                     return (
@@ -295,7 +308,7 @@ export default async function AttendanceViewPage({ searchParams }: AttendanceVie
         </div>
       )}
 
-      {filteredSortedMembers.length === 0 ? (
+      {filteredSortedRows.length === 0 ? (
         <p className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-600">
           조건에 맞는 형제/자매 명단이 없습니다.
         </p>

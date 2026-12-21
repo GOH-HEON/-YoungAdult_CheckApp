@@ -2,6 +2,7 @@ import Link from "next/link";
 import { PageTitle } from "@/components/ui/page-title";
 import { AttendanceCheckForm } from "@/components/attendance/attendance-check-form";
 import { deleteAttendanceByDateAction } from "@/app/(admin)/attendance/actions";
+import { loadDepartmentHistory, memberDepartmentOnDate } from "@/lib/attendance/department-history";
 import { requireAdminSession } from "@/lib/auth/session";
 import { compareDepartmentName } from "@/lib/utils/department-order";
 import { formatDateInputValue } from "@/lib/utils/format";
@@ -25,6 +26,7 @@ type MemberRow = {
   id: string;
   name: string;
   gender: "형제" | "자매";
+  department_id: number | null;
   departments: { name: string } | null;
 };
 
@@ -44,14 +46,16 @@ function compareGenderOrder(a: "형제" | "자매", b: "형제" | "자매") {
 export default async function AttendanceCheckPage({ searchParams }: AttendanceCheckPageProps) {
   const params = await searchParams;
   const { supabase } = await requireAdminSession();
+  const selectedMeetingDate = params.meetingDate ?? formatDateInputValue();
 
-  const [{ data: meetingTypes }, { data: members }] = await Promise.all([
+  const [{ data: meetingTypes }, { data: members }, departmentHistory] = await Promise.all([
     supabase.from("meeting_types").select("id, name").eq("is_active", true).order("name"),
     supabase
       .from("members")
-      .select("id, name, gender, departments(name)")
+      .select("id, name, gender, department_id, departments(name)")
       .eq("is_active", true)
       .order("name"),
+    loadDepartmentHistory(supabase, selectedMeetingDate),
   ]);
 
   const preferredMeetingTypeId = ((meetingTypes as MeetingTypeRow[] | null) ?? []).find(
@@ -62,7 +66,6 @@ export default async function AttendanceCheckPage({ searchParams }: AttendanceCh
   const selectedMeetingTypeId = Number(
     params.meetingTypeId ?? preferredMeetingTypeId ?? meetingTypes?.[0]?.id ?? 0,
   );
-  const selectedMeetingDate = params.meetingDate ?? formatDateInputValue();
   const resolvedMeetingTypeId = selectedMeetingTypeName
     ? ((meetingTypes as MeetingTypeRow[] | null) ?? []).find(
         (meetingType) => meetingType.name === selectedMeetingTypeName,
@@ -82,6 +85,7 @@ export default async function AttendanceCheckPage({ searchParams }: AttendanceCh
   }
   const exportHref = `/api/attendance/template?${exportParams.toString()}`;
   const sortedMembers = ((members as MemberRow[] | null) ?? [])
+    .map((member) => memberDepartmentOnDate(member, selectedMeetingDate, departmentHistory))
     .map((member) => ({
       id: member.id,
       name: member.name,

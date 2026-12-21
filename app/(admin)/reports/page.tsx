@@ -2,6 +2,7 @@ import Link from "next/link";
 
 import { PageTitle } from "@/components/ui/page-title";
 import { AttendanceReportCharts } from "@/components/reports/attendance-report-charts";
+import { loadDepartmentHistory, memberDepartmentOnDate } from "@/lib/attendance/department-history";
 import { createPageReadClient, requireSession } from "@/lib/auth/session";
 import { compareDepartmentName } from "@/lib/utils/department-order";
 import { normalizeDateRange } from "@/lib/utils/date-range";
@@ -138,11 +139,12 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
   const session = await requireSession();
   const supabase = createPageReadClient(session.appUser, session.supabase);
 
-  const [{ data: meetingTypes }, { count: totalMembersCount }, { data: activeMembers }, { data: departments }] = await Promise.all([
+  const [{ data: meetingTypes }, { count: totalMembersCount }, { data: activeMembers }, { data: departments }, departmentHistory] = await Promise.all([
     supabase.from("meeting_types").select("id, name").eq("is_active", true).order("name"),
     supabase.from("members").select("id", { count: "exact", head: true }).eq("is_active", true),
     supabase.from("members").select("id, gender, department_id, departments(name)").eq("is_active", true),
-    supabase.from("departments").select("id, name").eq("is_active", true),
+    supabase.from("departments").select("id, name"),
+    loadDepartmentHistory(supabase, summaryFromDate),
   ]);
 
   let meetingsQuery = supabase
@@ -244,32 +246,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
 
   const summaryMeetingRows = (summaryMeetings as MeetingRow[] | null) ?? [];
   const memberList = (activeMembers as ActiveMemberRow[] | null) ?? [];
-  const summaryMemberList = memberList.filter((member) => {
-    if (Number.isNaN(selectedSummaryDepartmentId)) {
-      return true;
-    }
-
-    return member.department_id === selectedSummaryDepartmentId;
-  });
-  const sortedDepartments = [...((departments as DepartmentRow[] | null) ?? [])].sort((a, b) =>
-    compareDepartmentName(a.name, b.name),
-  );
-
-  const memberProfileById = new Map(
-    summaryMemberList.map((member) => [
-      member.id,
-      {
-        departmentName: member.departments?.name ?? "미지정",
-        gender: member.gender,
-      },
-    ]),
-  );
-
-  const departmentMemberCount = new Map<string, number>();
-  summaryMemberList.forEach((member) => {
-    const departmentName = member.departments?.name ?? "미지정";
-    departmentMemberCount.set(departmentName, (departmentMemberCount.get(departmentName) ?? 0) + 1);
-  });
+  const memberProfileById = new Map(memberList.map((member) => [member.id, member]));
 
   const meetingCountByDate = new Map<string, number>();
   const meetingDateById = new Map<string, string>();
@@ -280,32 +257,43 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
   });
 
   const summaryDates = Array.from(meetingCountByDate.keys()).sort((a, b) => (a === b ? 0 : a > b ? -1 : 1));
-  const departmentNames = Array.from(departmentMemberCount.keys()).sort(compareDepartmentName);
-  const brotherCount = summaryMemberList.filter((member) => member.gender === "형제").length;
-  const sisterCount = summaryMemberList.filter((member) => member.gender === "자매").length;
-
+  const rosterDepartmentIds = new Set<number | null>();
   const departmentSummaryByDate = new Map<string, Map<string, GroupSummary>>();
   const genderSummaryByDate = new Map<string, Map<"형제" | "자매", GroupSummary>>();
 
-  summaryDates.forEach((date) => {
+  for (const date of summaryDates.length > 0 ? summaryDates : [summaryToDate]) {
     const meetingCount = meetingCountByDate.get(date) ?? 0;
+    const departmentCounts = new Map<string, number>();
+    const genderCounts = { 형제: 0, 자매: 0 };
+
+    for (const member of memberList) {
+      const profile = memberDepartmentOnDate(member, date, departmentHistory);
+      rosterDepartmentIds.add(profile.department_id);
+      if (!Number.isNaN(selectedSummaryDepartmentId) && profile.department_id !== selectedSummaryDepartmentId) {
+        continue;
+      }
+
+      const departmentName = profile.departments?.name ?? "미지정";
+      departmentCounts.set(departmentName, (departmentCounts.get(departmentName) ?? 0) + 1);
+      genderCounts[profile.gender] += 1;
+    }
+
     const departmentMap = new Map<string, GroupSummary>();
-    departmentNames.forEach((departmentName) => {
-      departmentMap.set(
-        departmentName,
-        createEmptySummary(departmentName, departmentMemberCount.get(departmentName) ?? 0, meetingCount),
-      );
-    });
+    departmentCounts.forEach((count, name) => departmentMap.set(name, createEmptySummary(name, count, meetingCount)));
     departmentSummaryByDate.set(date, departmentMap);
 
     genderSummaryByDate.set(
       date,
       new Map<"형제" | "자매", GroupSummary>([
-        ["형제", createEmptySummary("형제", brotherCount, meetingCount)],
-        ["자매", createEmptySummary("자매", sisterCount, meetingCount)],
+        ["형제", createEmptySummary("형제", genderCounts.형제, meetingCount)],
+        ["자매", createEmptySummary("자매", genderCounts.자매, meetingCount)],
       ]),
     );
-  });
+  }
+
+  const sortedDepartments = ((departments as DepartmentRow[] | null) ?? [])
+    .filter((department) => rosterDepartmentIds.has(department.id) || department.id === selectedSummaryDepartmentId)
+    .sort((a, b) => compareDepartmentName(a.name, b.name));
 
   summaryAttendanceRecords.forEach((record) => {
     const meetingDate = meetingDateById.get(record.meeting_id);
@@ -313,12 +301,16 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
       return;
     }
 
-    const profile = memberProfileById.get(record.member_id);
-    if (!profile) {
+    const member = memberProfileById.get(record.member_id);
+    if (!member) {
+      return;
+    }
+    const profile = memberDepartmentOnDate(member, meetingDate, departmentHistory);
+    if (!Number.isNaN(selectedSummaryDepartmentId) && profile.department_id !== selectedSummaryDepartmentId) {
       return;
     }
 
-    const departmentSummary = departmentSummaryByDate.get(meetingDate)?.get(profile.departmentName);
+    const departmentSummary = departmentSummaryByDate.get(meetingDate)?.get(profile.departments?.name ?? "미지정");
     if (departmentSummary) {
       departmentSummary[record.status] += 1;
     }

@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { Icon } from "@/components/ui/icon";
+import { loadDepartmentHistory, memberDepartmentOnDate } from "@/lib/attendance/department-history";
 import { canWrite, createPageReadClient, requireSession } from "@/lib/auth/session";
 import { compareDepartmentName } from "@/lib/utils/department-order";
 import { formatDate } from "@/lib/utils/format";
@@ -17,6 +18,7 @@ type MeetingRow = {
 type ActiveMemberRow = {
   id: string;
   gender: "형제" | "자매";
+  department_id: number | null;
   departments: {
     name: string;
   } | null;
@@ -96,7 +98,7 @@ export default async function DashboardPage() {
   let genderAttendanceSummary: AttendanceSummary[] = [];
 
   const [{ data: activeMembers }, { data: recentMeetings }] = await Promise.all([
-    supabase.from("members").select("id, gender, departments(name)").eq("is_active", true),
+    supabase.from("members").select("id, gender, department_id, departments(name)").eq("is_active", true),
     supabase
       .from("meetings")
       .select("id, meeting_date, title, meeting_types(name)")
@@ -104,15 +106,17 @@ export default async function DashboardPage() {
       .limit(20),
   ]);
 
-  const memberRows = (activeMembers as ActiveMemberRow[] | null) ?? [];
   const meetingRows = (recentMeetings as MeetingRow[] | null) ?? [];
   const latestYouthMeeting = meetingRows.find(isYouthMeeting) ?? null;
 
   if (latestYouthMeeting) {
-    const { data: attendanceRecords } = await supabase
-      .from("attendance_records")
-      .select("member_id, status")
-      .eq("meeting_id", latestYouthMeeting.id);
+    const [{ data: attendanceRecords }, departmentHistory] = await Promise.all([
+      supabase.from("attendance_records").select("member_id, status").eq("meeting_id", latestYouthMeeting.id),
+      loadDepartmentHistory(supabase, latestYouthMeeting.meeting_date),
+    ]);
+    const memberRows = ((activeMembers as ActiveMemberRow[] | null) ?? []).map((member) =>
+      memberDepartmentOnDate(member, latestYouthMeeting.meeting_date, departmentHistory),
+    );
     const records = (attendanceRecords as AttendanceRecordRow[] | null) ?? [];
     const memberById = new Map(memberRows.map((member) => [member.id, member]));
 

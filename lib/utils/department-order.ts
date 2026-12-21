@@ -1,4 +1,15 @@
-export const DEPARTMENT_ORDER = ["소명부", "보라부", "뿌리부", "은혜부"] as const;
+export const DEPARTMENT_ORDER = [
+  "겸손부",
+  "하나부",
+  "화평부",
+  "온유부",
+  "소명부",
+  "보라부",
+  "뿌리부",
+  "은혜부",
+  "회장단",
+  "기타",
+] as const;
 
 const DEPARTMENT_RANK = new Map<string, number>(
   DEPARTMENT_ORDER.map((name, index) => [name, index + 1]),

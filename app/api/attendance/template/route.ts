@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { canWrite, getRouteHandlerSession } from "@/lib/auth/session";
+import { loadDepartmentHistory, memberDepartmentOnDate } from "@/lib/attendance/department-history";
 import { compareDepartmentName } from "@/lib/utils/department-order";
 import { buildAttendanceWorkbook } from "@/lib/attendance/workbook";
 
@@ -12,6 +13,7 @@ type MemberRow = {
   id: string;
   name: string;
   gender: "형제" | "자매";
+  department_id: number | null;
   departments: { name: string } | null;
 };
 
@@ -47,15 +49,16 @@ export async function GET(request: Request) {
     return new NextResponse("모임 종류와 날짜가 필요합니다.", { status: 400 });
   }
 
-  const [{ data: members }, meetingTypeResult] = await Promise.all([
+  const [{ data: members }, meetingTypeResult, departmentHistory] = await Promise.all([
     supabase
       .from("members")
-      .select("id, name, gender, departments(name)")
+      .select("id, name, gender, department_id, departments(name)")
       .eq("is_active", true)
       .order("name"),
     Number.isNaN(meetingTypeId)
       ? supabase.from("meeting_types").select("id, name").eq("name", meetingTypeName).maybeSingle()
       : supabase.from("meeting_types").select("id, name").eq("id", meetingTypeId).maybeSingle(),
+    loadDepartmentHistory(supabase, meetingDate),
   ]);
 
   const meetingType = (meetingTypeResult.data as MeetingTypeRow | null) ?? null;
@@ -81,6 +84,7 @@ export async function GET(request: Request) {
   }
 
   const sortedMembers = ((members as MemberRow[] | null) ?? [])
+    .map((member) => memberDepartmentOnDate(member, meetingDate, departmentHistory))
     .map((member) => ({
       id: member.id,
       name: member.name,

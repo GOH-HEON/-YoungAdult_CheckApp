@@ -1,5 +1,6 @@
 import { PageTitle } from "@/components/ui/page-title";
 import { PrintTrigger } from "@/components/ui/print-trigger";
+import { loadDepartmentHistory, memberDepartmentOnDate } from "@/lib/attendance/department-history";
 import { createPageReadClient, requireSession } from "@/lib/auth/session";
 import { compareDepartmentName } from "@/lib/utils/department-order";
 import { formatDateInputValue } from "@/lib/utils/format";
@@ -55,6 +56,22 @@ type DepartmentSheetGroup = {
 
 // 형제는 부장 → 차장, 자매는 자매조장 → 부조장 순서로 인쇄한다.
 const PRINT_LEADER_ORDER: Record<string, { brothers: string[]; sisters: string[] }> = {
+  겸손부: {
+    brothers: ["이준희", "안경훈"],
+    sisters: ["한수연", "이지원"],
+  },
+  하나부: {
+    brothers: ["전인수", "전보광"],
+    sisters: ["안미정", "송예림"],
+  },
+  화평부: {
+    brothers: ["진원태", "안중민"],
+    sisters: ["소지원", "이현수"],
+  },
+  온유부: {
+    brothers: ["신대한", "송태종"],
+    sisters: ["송예솜", "윤다현"],
+  },
   소명부: {
     brothers: ["배훤", "이준희"],
     sisters: ["소지원", "이지원"],
@@ -93,8 +110,9 @@ export default async function AttendancePrintPage({ searchParams }: AttendancePr
   const params = await searchParams;
   const session = await requireSession();
   const supabase = createPageReadClient(session.appUser, session.supabase);
+  const selectedMeetingDate = params.meetingDate ?? formatDateInputValue();
 
-  const [{ data: meetingTypes }, { data: departments }, { data: members }] = await Promise.all([
+  const [{ data: meetingTypes }, { data: departments }, { data: members }, departmentHistory] = await Promise.all([
     supabase.from("meeting_types").select("id, name").eq("is_active", true).order("name"),
     supabase.from("departments").select("id, name"),
     supabase
@@ -102,6 +120,7 @@ export default async function AttendancePrintPage({ searchParams }: AttendancePr
       .select("id, name, gender, department_id, departments(name)")
       .eq("is_active", true)
       .order("name"),
+    loadDepartmentHistory(supabase, selectedMeetingDate),
   ]);
 
   const preferredMeetingTypeId = ((meetingTypes as MeetingTypeRow[] | null) ?? []).find(
@@ -110,16 +129,17 @@ export default async function AttendancePrintPage({ searchParams }: AttendancePr
   const selectedMeetingTypeId = Number(
     params.meetingTypeId ?? preferredMeetingTypeId ?? meetingTypes?.[0]?.id ?? 0,
   );
-  const selectedMeetingDate = params.meetingDate ?? formatDateInputValue();
   const selectedDepartmentId = Number.parseInt(params.departmentId ?? "", 10);
 
-  const normalizedMembers = ((members as MemberRow[] | null) ?? []).map<SheetMember>((member) => ({
-    id: member.id,
-    name: member.name,
-    gender: member.gender,
-    departmentId: member.department_id,
-    departmentName: member.departments?.name ?? "미지정",
-  }));
+  const normalizedMembers = ((members as MemberRow[] | null) ?? [])
+    .map((member) => memberDepartmentOnDate(member, selectedMeetingDate, departmentHistory))
+    .map<SheetMember>((member) => ({
+      id: member.id,
+      name: member.name,
+      gender: member.gender,
+      departmentId: member.department_id,
+      departmentName: member.departments?.name ?? "미지정",
+    }));
 
   const filteredMembers = normalizedMembers.filter((member) => {
     if (Number.isNaN(selectedDepartmentId)) {
@@ -188,9 +208,10 @@ export default async function AttendancePrintPage({ searchParams }: AttendancePr
     compareDepartmentName(a.departmentName, b.departmentName),
   );
 
-  const sortedDepartments = [...((departments as DepartmentRow[] | null) ?? [])].sort((a, b) =>
-    compareDepartmentName(a.name, b.name),
-  );
+  const rosterDepartmentIds = new Set(normalizedMembers.map((member) => member.departmentId));
+  const sortedDepartments = ((departments as DepartmentRow[] | null) ?? [])
+    .filter((department) => rosterDepartmentIds.has(department.id) || department.id === selectedDepartmentId)
+    .sort((a, b) => compareDepartmentName(a.name, b.name));
   const selectedDepartment = sortedDepartments.find((department) => department.id === selectedDepartmentId);
 
   if (

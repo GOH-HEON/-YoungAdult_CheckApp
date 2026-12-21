@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { PageTitle } from "@/components/ui/page-title";
+import { loadDepartmentHistory, memberDepartmentOnDate } from "@/lib/attendance/department-history";
 import {
   buildMemberScoreTable,
   buildScoreOverview,
@@ -176,10 +177,11 @@ export default async function ScorePage({ searchParams }: ScorePageProps) {
   const session = await requireSession();
   const supabase = createPageReadClient(session.appUser, session.supabase);
 
-  const [{ data: meetingTypes }, { data: departments }, { data: activeMembers }] = await Promise.all([
+  const [{ data: meetingTypes }, { data: departments }, { data: activeMembers }, departmentHistory] = await Promise.all([
     supabase.from("meeting_types").select("id, name").eq("is_active", true).order("name"),
-    supabase.from("departments").select("id, name").eq("is_active", true),
+    supabase.from("departments").select("id, name"),
     supabase.from("members").select("id, name, gender, department_id, departments(name)").eq("is_active", true),
+    loadDepartmentHistory(supabase, from),
   ]);
 
   let meetingsQuery = supabase
@@ -198,7 +200,11 @@ export default async function ScorePage({ searchParams }: ScorePageProps) {
   const selectedMeetingRows = [...selectedMeetingRowsDesc].sort((a, b) => a.meeting_date.localeCompare(b.meeting_date, "ko"));
   const meetingIds = selectedMeetingRows.map((meeting) => meeting.id);
 
-  const memberRows = ((activeMembers as ActiveMemberRow[] | null) ?? []).filter((member) => {
+  const rosterDate = selectedMeetingRowsDesc[0]?.meeting_date ?? to;
+  const roster = ((activeMembers as ActiveMemberRow[] | null) ?? []).map((member) =>
+    memberDepartmentOnDate(member, rosterDate, departmentHistory),
+  );
+  const memberRows = roster.filter((member) => {
     if ((selectedDepartmentId ?? 0) <= 0) {
       return true;
     }
@@ -230,9 +236,10 @@ export default async function ScorePage({ searchParams }: ScorePageProps) {
   const scoreOverview = buildScoreOverview(scoreRows);
   const topScoreRows = sortMemberScoreTable(scoreRows, "scoreRateDesc").slice(0, 5);
   const lowScoreRows = sortMemberScoreTable(scoreRows, "scoreRateAsc").slice(0, 5);
-  const sortedDepartments = [...((departments as DepartmentRow[] | null) ?? [])].sort((a, b) =>
-    compareDepartmentName(a.name, b.name),
-  );
+  const rosterDepartmentIds = new Set(roster.map((member) => member.department_id));
+  const sortedDepartments = ((departments as DepartmentRow[] | null) ?? [])
+    .filter((department) => rosterDepartmentIds.has(department.id) || department.id === selectedDepartmentId)
+    .sort((a, b) => compareDepartmentName(a.name, b.name));
   const meetingRangeLabel =
     selectedMeetingRows.length > 0
       ? `${selectedMeetingRows[0]?.meeting_date ?? "-"} ~ ${selectedMeetingRows[selectedMeetingRows.length - 1]?.meeting_date ?? "-"}`
@@ -243,7 +250,7 @@ export default async function ScorePage({ searchParams }: ScorePageProps) {
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <PageTitle
           title="출석 점수"
-          description="인원별 출석 점수를 기간과 조건별로 확인하고, 관리가 필요한 대상을 빠르게 찾습니다."
+          description="인원별 출석 점수를 조회합니다. 부서는 선택한 기간의 마지막 모임 날짜를 기준으로 표시합니다."
         />
         <div className="flex flex-wrap gap-3">
           <Link

@@ -75,7 +75,7 @@ export default async function MembersPage({ searchParams }: MembersPageProps) {
   const [{ data: members, error: memberError }, { data: departments, error: departmentError }] =
     await Promise.all([
       membersQuery,
-      supabase.from("departments").select("id, name").order("name"),
+    supabase.from("departments").select("id, name").eq("is_active", true).order("name"),
     ]);
 
   const sortedDepartments = [...((departments as DepartmentRow[] | null) ?? [])].sort((a, b) =>

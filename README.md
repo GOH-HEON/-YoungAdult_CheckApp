@@ -204,7 +204,7 @@ cp .env.local.example .env.local
 
 1. Supabase 프로젝트 생성
 2. Authentication에서 이메일/비밀번호 로그인 활성화
-3. SQL Editor에 `supabase/schema.sql` 실행
+3. SQL Editor에서 `supabase/schema.sql`을 실행한 뒤 `supabase/migrations/`의 SQL을 적용
 4. 필요 시 `supabase/seed.sql` 실행
 5. 최소 1개 관리자 계정을 `auth.users` + `public.users`에 준비
 
