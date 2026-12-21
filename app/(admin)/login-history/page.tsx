@@ -11,14 +11,23 @@ type LoginHistoryPageProps = {
 
 type LoginHistoryRow = {
   id: string;
-  user_id: string;
   user_name: string | null;
-  user_email: string;
   user_role: string | null;
   signed_in_at: string;
   user_agent: string | null;
   ip_address: string | null;
+  users: { login_id: string | null } | null;
 };
+
+const signedInAtFormatter = new Intl.DateTimeFormat("ko-KR", {
+  timeZone: "Asia/Seoul",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
 
 function formatSignedInAt(value: string | null | undefined) {
   if (!value) {
@@ -30,14 +39,7 @@ function formatSignedInAt(value: string | null | undefined) {
     return "날짜 없음";
   }
 
-  return new Intl.DateTimeFormat("ko-KR", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  }).format(date);
+  return signedInAtFormatter.format(date);
 }
 
 function shortenUserAgent(value: string | null | undefined) {
@@ -49,10 +51,6 @@ function shortenUserAgent(value: string | null | undefined) {
   return compact.length > 80 ? `${compact.slice(0, 80)}…` : compact;
 }
 
-function formatUserLabel(row: LoginHistoryRow) {
-  return row.user_name?.trim() ? `${row.user_name.trim()} · ${row.user_email}` : row.user_email;
-}
-
 export default async function LoginHistoryPage({ searchParams }: LoginHistoryPageProps) {
   const params = await searchParams;
   await requirePersonalNotesSession();
@@ -60,11 +58,12 @@ export default async function LoginHistoryPage({ searchParams }: LoginHistoryPag
 
   const { data, error } = await supabase
     .from("login_history")
-    .select("id, user_id, user_name, user_email, user_role, signed_in_at, user_agent, ip_address")
+    .select("id, user_name, user_role, signed_in_at, user_agent, ip_address, users(login_id)")
     .order("signed_in_at", { ascending: false })
-    .limit(100);
+    .limit(100)
+    .returns<LoginHistoryRow[]>();
 
-  const logs = (data as LoginHistoryRow[] | null) ?? [];
+  const logs = data ?? [];
   const latest = logs[0] ?? null;
 
   return (
@@ -99,7 +98,7 @@ export default async function LoginHistoryPage({ searchParams }: LoginHistoryPag
           <p className="mt-2 text-3xl font-extrabold text-slate-900">{logs.length}</p>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white px-4 py-4 shadow-[0_4px_20px_-2px_rgba(15,23,42,0.06)]">
-          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">최근 접속</p>
+          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">최근 접속 (한국 시간)</p>
           <p className="mt-2 text-base font-semibold text-slate-900">
             {latest ? formatSignedInAt(latest.signed_in_at) : "아직 기록이 없습니다."}
           </p>
@@ -123,8 +122,8 @@ export default async function LoginHistoryPage({ searchParams }: LoginHistoryPag
             <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
               <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-[0.12em] text-slate-500">
                 <tr>
-                  <th className="px-4 py-3">접속 시각</th>
-                  <th className="px-4 py-3">사용자</th>
+                  <th className="px-4 py-3">접속 시각 (한국 시간)</th>
+                  <th className="px-4 py-3">사용자 / 아이디</th>
                   <th className="px-4 py-3">역할</th>
                   <th className="px-4 py-3">IP</th>
                   <th className="px-4 py-3">기기 정보</th>
@@ -137,8 +136,8 @@ export default async function LoginHistoryPage({ searchParams }: LoginHistoryPag
                       {formatSignedInAt(row.signed_in_at)}
                     </td>
                     <td className="px-4 py-3 text-slate-700">
-                      <div className="font-medium text-slate-900">{formatUserLabel(row)}</div>
-                      <div className="mt-1 text-xs text-slate-500">{row.user_id}</div>
+                      <div className="font-medium text-slate-900">{row.user_name?.trim() || "이름 없음"}</div>
+                      <div className="mt-1 text-xs text-slate-500">{row.users?.login_id ?? "아이디 미등록"}</div>
                     </td>
                     <td className="px-4 py-3 whitespace-nowrap text-slate-600">
                       {row.user_role?.trim() ? row.user_role : "미지정"}
