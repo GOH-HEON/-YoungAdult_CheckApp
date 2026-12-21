@@ -1,10 +1,13 @@
 import Link from "next/link";
 
+import { AverageAttendanceRateChart, DailyAttendanceRateChart } from "@/components/reports/attendance-report-charts";
 import { Icon } from "@/components/ui/icon";
 import { loadDepartmentHistory, memberDepartmentOnDate } from "@/lib/attendance/department-history";
 import { canWrite, createPageReadClient, requireSession } from "@/lib/auth/session";
+import { loadAttendanceData } from "@/lib/reports/attendance-data";
+import { buildDateSeries, buildMonthlySeries } from "@/lib/reports/attendance-stats";
 import { compareDepartmentName } from "@/lib/utils/department-order";
-import { formatDate } from "@/lib/utils/format";
+import { formatDate, formatDateInputValue } from "@/lib/utils/format";
 
 type MeetingRow = {
   id: string;
@@ -94,17 +97,36 @@ export default async function DashboardPage() {
   const supabase = createPageReadClient(appUser, session.supabase);
   const canManage = canWrite(appUser);
 
+  const today = new Date();
+  const dailyFrom = new Date(today);
+  dailyFrom.setDate(today.getDate() - 60);
+  const monthlyFrom = new Date(today.getFullYear(), today.getMonth() - 11, 1);
+
   let departmentAttendanceSummary: AttendanceSummary[] = [];
   let genderAttendanceSummary: AttendanceSummary[] = [];
 
-  const [{ data: activeMembers }, { data: recentMeetings }] = await Promise.all([
-    supabase.from("members").select("id, gender, department_id, departments(name)").eq("is_active", true),
+  const [{ data: activeMembers, count: activeMemberCount }, { data: recentMeetings }, attendanceData] = await Promise.all([
+    supabase.from("members").select("id, gender, department_id, departments(name)", { count: "exact" }).eq("is_active", true),
     supabase
       .from("meetings")
       .select("id, meeting_date, title, meeting_types(name)")
       .order("meeting_date", { ascending: false })
       .limit(20),
+    loadAttendanceData(supabase, formatDateInputValue(monthlyFrom), formatDateInputValue(today)).catch((error: unknown) => {
+      console.error("Failed to load dashboard attendance data:", error);
+      return null;
+    }),
   ]);
+
+  const summaryMeetings = attendanceData?.meetings ?? [];
+  const summaryRecords = attendanceData?.records ?? [];
+  const dailyFromDate = formatDateInputValue(dailyFrom);
+  const dateSeries = buildDateSeries(
+    summaryMeetings.filter((meeting) => meeting.meeting_date >= dailyFromDate),
+    summaryRecords,
+    activeMemberCount ?? 0,
+  );
+  const monthSeries = buildMonthlySeries(summaryMeetings, summaryRecords, activeMemberCount ?? 0);
 
   const meetingRows = (recentMeetings as MeetingRow[] | null) ?? [];
   const latestYouthMeeting = meetingRows.find(isYouthMeeting) ?? null;
@@ -220,6 +242,21 @@ export default async function DashboardPage() {
           <div className="px-6 py-8 text-sm text-slate-500">표시할 출석정보가 없습니다.</div>
         )}
       </section>
+
+      {attendanceData ? (
+        <div className="grid gap-4 xl:grid-cols-2">
+          <DailyAttendanceRateChart dateSeries={dateSeries} periodLabel="최근 60일" />
+          <AverageAttendanceRateChart
+            title="월별 평균 출석률"
+            series={monthSeries.map(({ month, attendanceRate }) => ({ label: month, attendanceRate }))}
+            periodLabel="최근 12개월 · 해당 월 모임별 출석률 평균"
+          />
+        </div>
+      ) : (
+        <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
+          출석률 통계를 불러오지 못했습니다.
+        </p>
+      )}
     </div>
   );
 }

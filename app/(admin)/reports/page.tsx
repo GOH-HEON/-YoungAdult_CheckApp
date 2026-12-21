@@ -1,9 +1,12 @@
 import Link from "next/link";
 
+import { AttendancePeriodLinks } from "@/components/attendance/attendance-period-links";
 import { PageTitle } from "@/components/ui/page-title";
 import { AttendanceReportCharts } from "@/components/reports/attendance-report-charts";
 import { loadDepartmentHistory, memberDepartmentOnDate } from "@/lib/attendance/department-history";
+import { departmentDateForView, includesMeetingTypeYear, meetingTypeYear, resolveAttendancePeriod } from "@/lib/attendance/reporting-period";
 import { createPageReadClient, requireSession } from "@/lib/auth/session";
+import { loadAttendanceData } from "@/lib/reports/attendance-data";
 import { compareDepartmentName } from "@/lib/utils/department-order";
 import { normalizeDateRange } from "@/lib/utils/date-range";
 import {
@@ -19,6 +22,7 @@ type ReportsPageProps = {
     to?: string;
     summaryFrom?: string;
     summaryTo?: string;
+    summaryPeriod?: string;
     summaryDepartmentId?: string;
     meetingTypeId?: string;
     recentN?: string;
@@ -33,21 +37,6 @@ type MeetingTypeRow = {
 type DepartmentRow = {
   id: number;
   name: string;
-};
-
-type MeetingRow = {
-  id: string;
-  meeting_date: string;
-  meeting_type_id: number;
-  meeting_types: {
-    name: string;
-  } | null;
-};
-
-type AttendanceRecordRow = {
-  meeting_id: string;
-  member_id: string;
-  status: "정상출석" | "지각" | "결석" | "행사";
 };
 
 type ActiveMemberRow = {
@@ -126,9 +115,10 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
     defaultFrom: subtractDays(60),
     defaultTo: formatDateInputValue(),
   });
-  const { from: summaryFromDate, to: summaryToDate } = normalizeDateRange({
-    fromCandidate: params.summaryFrom,
-    toCandidate: params.summaryTo,
+  const { selectedKey: summaryPeriodKey, period: summaryPeriod, fromDate: summaryFromDate, toDate: summaryToDate } = resolveAttendancePeriod({
+    periodKey: params.summaryPeriod,
+    from: params.summaryFrom,
+    to: params.summaryTo,
     defaultFrom: fromDate,
     defaultTo: toDate,
   });
@@ -140,111 +130,50 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
   const supabase = createPageReadClient(session.appUser, session.supabase);
 
   const [{ data: meetingTypes }, { count: totalMembersCount }, { data: activeMembers }, { data: departments }, departmentHistory] = await Promise.all([
-    supabase.from("meeting_types").select("id, name").eq("is_active", true).order("name"),
+    supabase.from("meeting_types").select("id, name").order("name").returns<MeetingTypeRow[]>(),
     supabase.from("members").select("id", { count: "exact", head: true }).eq("is_active", true),
     supabase.from("members").select("id, gender, department_id, departments(name)").eq("is_active", true),
     supabase.from("departments").select("id, name"),
-    loadDepartmentHistory(supabase, summaryFromDate),
+    loadDepartmentHistory(supabase, departmentDateForView(summaryFromDate)),
   ]);
 
-  let meetingsQuery = supabase
-    .from("meetings")
-    .select("id, meeting_date, meeting_type_id, meeting_types(name)")
-    .gte("meeting_date", fromDate)
-    .lte("meeting_date", toDate)
-    .order("meeting_date", { ascending: true });
+  const selectedMeetingType = meetingTypes?.find((meetingType) => meetingType.id === selectedMeetingTypeId);
+  const selectedMeetingTypeYear = selectedMeetingType && meetingTypeYear(selectedMeetingType.name);
+  const filterSummaryByMeetingType = Boolean(selectedMeetingType && (
+    !selectedMeetingTypeYear || includesMeetingTypeYear(selectedMeetingTypeYear, summaryFromDate, summaryToDate)
+  ));
 
-  if (!Number.isNaN(selectedMeetingTypeId) && selectedMeetingTypeId > 0) {
-    meetingsQuery = meetingsQuery.eq("meeting_type_id", selectedMeetingTypeId);
-  }
+  const chartDataRequest = loadAttendanceData(supabase, fromDate, toDate, selectedMeetingType?.id);
+  const summaryMeetingTypeId = filterSummaryByMeetingType ? selectedMeetingType?.id : undefined;
+  const summaryDataRequest = fromDate === summaryFromDate && toDate === summaryToDate && selectedMeetingType?.id === summaryMeetingTypeId
+    ? chartDataRequest
+    : loadAttendanceData(supabase, summaryFromDate, summaryToDate, summaryMeetingTypeId);
+  const [chartData, summaryData] = await Promise.allSettled([chartDataRequest, summaryDataRequest]);
+  const { meetings: meetingData, records: recordData } = chartData.status === "fulfilled"
+    ? chartData.value : { meetings: [], records: [] };
 
-  const { data: meetings } = await meetingsQuery;
-  const meetingIds = (meetings ?? []).map((meeting) => meeting.id);
-  const attendanceRecords: AttendanceRecordRow[] = [];
-  const absenceRecords: AbsenceRecordRow[] = [];
-
-  if (meetingIds.length > 0) {
-    const [recordChunks, absenceChunks] = await Promise.all([
-      Promise.all(
-        meetingIds.map((meetingId) =>
-          supabase
-            .from("attendance_records")
-            .select("meeting_id, member_id, status")
-            .eq("meeting_id", meetingId),
-        ),
-      ),
-      Promise.all(
-        meetingIds.slice(-recentN).map((meetingId) =>
-          supabase
-            .from("attendance_records")
-            .select("member_id, members(name)")
-            .eq("meeting_id", meetingId)
-            .eq("status", "결석"),
-        ),
-      ),
-    ]);
-
-    recordChunks.forEach((chunk) => {
-      attendanceRecords.push(...((chunk.data as AttendanceRecordRow[] | null) ?? []));
-    });
-    absenceChunks.forEach((chunk) => {
-      absenceRecords.push(...((chunk.data as AbsenceRecordRow[] | null) ?? []));
-    });
-  }
-
-  const meetingData = ((meetings as MeetingRow[] | null) ?? []).map((meeting) => ({
-    id: meeting.id,
-    meeting_date: meeting.meeting_date,
-    meeting_type_name: meeting.meeting_types?.name ?? "미분류",
-  }));
-
-  const recordData = attendanceRecords.map((record) => ({
-    meeting_id: record.meeting_id,
-    member_id: record.member_id,
-    status: record.status,
-  }));
-
+  const absenceChunks = await Promise.all(
+    meetingData.slice(-recentN).map((meeting) =>
+      supabase
+        .from("attendance_records")
+        .select("member_id, members(name)")
+        .eq("meeting_id", meeting.id)
+        .eq("status", "결석")
+        .returns<AbsenceRecordRow[]>(),
+    ),
+  );
   const dateSeries = buildDateSeries(meetingData, recordData, totalMembersCount ?? 0);
   const meetingTypeSeries = buildMeetingTypeSeries(meetingData, recordData, totalMembersCount ?? 0);
   const absenceSummary = buildAbsenceSummary(
-    absenceRecords.map((record) => ({
+    absenceChunks.flatMap(({ data }) => (data ?? []).map((record) => ({
       member_id: record.member_id,
       member_name: record.members?.name ?? "이름 없음",
-    })),
+    }))),
     10,
   );
 
-  let summaryMeetingsQuery = supabase
-    .from("meetings")
-    .select("id, meeting_date, meeting_type_id, meeting_types(name)")
-    .gte("meeting_date", summaryFromDate)
-    .lte("meeting_date", summaryToDate)
-    .order("meeting_date", { ascending: true });
-
-  if (!Number.isNaN(selectedMeetingTypeId) && selectedMeetingTypeId > 0) {
-    summaryMeetingsQuery = summaryMeetingsQuery.eq("meeting_type_id", selectedMeetingTypeId);
-  }
-
-  const { data: summaryMeetings } = await summaryMeetingsQuery;
-  const summaryMeetingIds = (summaryMeetings ?? []).map((meeting) => meeting.id);
-  const summaryAttendanceRecords: AttendanceRecordRow[] = [];
-
-  if (summaryMeetingIds.length > 0) {
-    const summaryChunks = await Promise.all(
-      summaryMeetingIds.map((meetingId) =>
-        supabase
-          .from("attendance_records")
-          .select("meeting_id, member_id, status")
-          .eq("meeting_id", meetingId),
-      ),
-    );
-
-    summaryChunks.forEach((chunk) => {
-      summaryAttendanceRecords.push(...((chunk.data as AttendanceRecordRow[] | null) ?? []));
-    });
-  }
-
-  const summaryMeetingRows = (summaryMeetings as MeetingRow[] | null) ?? [];
+  const { meetings: summaryMeetingRows, records: summaryAttendanceRecords } = summaryData.status === "fulfilled"
+    ? summaryData.value : { meetings: [], records: [] };
   const memberList = (activeMembers as ActiveMemberRow[] | null) ?? [];
   const memberProfileById = new Map(memberList.map((member) => [member.id, member]));
 
@@ -267,7 +196,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
     const genderCounts = { 형제: 0, 자매: 0 };
 
     for (const member of memberList) {
-      const profile = memberDepartmentOnDate(member, date, departmentHistory);
+      const profile = memberDepartmentOnDate(member, departmentDateForView(date), departmentHistory);
       rosterDepartmentIds.add(profile.department_id);
       if (!Number.isNaN(selectedSummaryDepartmentId) && profile.department_id !== selectedSummaryDepartmentId) {
         continue;
@@ -305,7 +234,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
     if (!member) {
       return;
     }
-    const profile = memberDepartmentOnDate(member, meetingDate, departmentHistory);
+    const profile = memberDepartmentOnDate(member, departmentDateForView(meetingDate), departmentHistory);
     if (!Number.isNaN(selectedSummaryDepartmentId) && profile.department_id !== selectedSummaryDepartmentId) {
       return;
     }
@@ -363,6 +292,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
       <form className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 md:grid-cols-5">
         <input type="hidden" name="summaryFrom" value={summaryFromDate} />
         <input type="hidden" name="summaryTo" value={summaryToDate} />
+        <input type="hidden" name="summaryPeriod" value={summaryPeriodKey} />
         <input type="hidden" name="summaryDepartmentId" value={!Number.isNaN(selectedSummaryDepartmentId) ? String(selectedSummaryDepartmentId) : ""} />
         <label className="space-y-1 text-sm">
           <span className="font-medium text-slate-700">시작일</span>
@@ -388,11 +318,11 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
           <span className="font-medium text-slate-700">모임 종류</span>
           <select
             name="meetingTypeId"
-            defaultValue={!Number.isNaN(selectedMeetingTypeId) ? String(selectedMeetingTypeId) : "0"}
+            defaultValue={selectedMeetingType ? String(selectedMeetingType.id) : "0"}
             className="w-full rounded-lg border border-slate-300 px-3 py-2"
           >
             <option value="0">전체</option>
-            {(meetingTypes as MeetingTypeRow[] | null)?.map((meetingType) => (
+            {meetingTypes?.map((meetingType) => (
               <option key={meetingType.id} value={meetingType.id}>
                 {meetingType.name}
               </option>
@@ -417,21 +347,42 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
         </div>
       </form>
 
-      <AttendanceReportCharts dateSeries={dateSeries} meetingTypeSeries={meetingTypeSeries} />
+      {chartData.status === "fulfilled" ? (
+        <AttendanceReportCharts dateSeries={dateSeries} meetingTypeSeries={meetingTypeSeries} />
+      ) : (
+        <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
+          출석률 통계를 불러오지 못했습니다.
+        </p>
+      )}
 
-      <section className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+      <section className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
         <h3 className="text-base font-semibold text-slate-900">부서/형제·자매 현황 기간 필터</h3>
-        <form className="mt-3 grid gap-3 md:grid-cols-6">
+        <AttendancePeriodLinks
+          href="/reports"
+          periodParameter="summaryPeriod"
+          selectedKey={summaryPeriodKey}
+          label="부서와 형제·자매 현황 기간"
+          params={{ from: fromDate, to: toDate, meetingTypeId: String(selectedMeetingType?.id ?? 0), recentN: String(recentN) }}
+        />
+        {selectedMeetingType && !filterSummaryByMeetingType ? (
+          <p className="text-sm text-slate-500">부서/형제·자매 현황은 선택한 기간의 전체 모임을 집계합니다.</p>
+        ) : null}
+        {summaryData.status === "rejected" ? (
+          <p role="alert" className="text-sm text-rose-700">부서/형제·자매 출석 현황을 불러오지 못했습니다.</p>
+        ) : null}
+        <form key={summaryPeriodKey} className="grid gap-3 md:grid-cols-6">
           <input type="hidden" name="from" value={fromDate} />
           <input type="hidden" name="to" value={toDate} />
-          <input type="hidden" name="meetingTypeId" value={String(selectedMeetingTypeId)} />
+          <input type="hidden" name="meetingTypeId" value={String(selectedMeetingType?.id ?? 0)} />
           <input type="hidden" name="recentN" value={String(recentN)} />
+          <input type="hidden" name="summaryPeriod" value={summaryPeriodKey} />
           <label className="space-y-1 text-sm">
             <span className="font-medium text-slate-700">시작일</span>
             <input
               name="summaryFrom"
               type="date"
               defaultValue={summaryFromDate}
+              min={summaryPeriod?.from}
               max={summaryToDate}
               className="w-full rounded-lg border border-slate-300 px-3 py-2"
             />
@@ -443,6 +394,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
               type="date"
               defaultValue={summaryToDate}
               min={summaryFromDate}
+              max={summaryPeriod?.to}
               className="w-full rounded-lg border border-slate-300 px-3 py-2"
             />
           </label>

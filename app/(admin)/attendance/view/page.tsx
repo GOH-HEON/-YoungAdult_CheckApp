@@ -1,9 +1,10 @@
 import Link from "next/link";
+import { AttendancePeriodLinks } from "@/components/attendance/attendance-period-links";
 import { PageTitle } from "@/components/ui/page-title";
 import { loadDepartmentHistory, memberDepartmentOnDate } from "@/lib/attendance/department-history";
+import { departmentDateForView, includesMeetingTypeYear, meetingTypeYear, resolveAttendancePeriod } from "@/lib/attendance/reporting-period";
 import { canWrite, createPageReadClient, requireSession } from "@/lib/auth/session";
 import { compareDepartmentName } from "@/lib/utils/department-order";
-import { normalizeDateRange } from "@/lib/utils/date-range";
 import { formatDateInputValue } from "@/lib/utils/format";
 
 type AttendanceViewPageProps = {
@@ -49,29 +50,6 @@ type AttendanceRecordRow = {
   members: (MemberRow & { archived_at: string | null }) | null;
 };
 
-const NEW_DEPARTMENT_VIEW_START = "2026-12-20";
-const NEW_DEPARTMENT_CHECK_START = "2026-12-26";
-
-const ATTENDANCE_PERIODS = [
-  { key: "2026", label: "2026년 · 이전 부서", from: "2026-01-01", to: "2026-12-19" },
-  { key: "2027", label: "2027년 체제 · 새 부서", from: NEW_DEPARTMENT_VIEW_START, to: "2027-12-31" },
-] as const;
-
-function clampPeriodDate(date: string, period: { from: string; to: string } | undefined) {
-  if (!period) return date;
-  if (date < period.from) return period.from;
-  if (date > period.to) return period.to;
-  return date;
-}
-
-function departmentDateForView(meetingDate: string) {
-  if (meetingDate >= NEW_DEPARTMENT_VIEW_START && meetingDate < NEW_DEPARTMENT_CHECK_START) {
-    return NEW_DEPARTMENT_CHECK_START;
-  }
-
-  return meetingDate;
-}
-
 function compareGenderOrder(a: "형제" | "자매", b: "형제" | "자매") {
   if (a === b) {
     return 0;
@@ -100,34 +78,41 @@ export default async function AttendanceViewPage({ searchParams }: AttendanceVie
   const supabase = createPageReadClient(appUser, session.supabase);
   const canManage = canWrite(appUser);
 
-  const periodKey = params.period ?? (params.from || params.to ? "custom" : "2027");
-  const period = ATTENDANCE_PERIODS.find(({ key }) => key === periodKey);
-  const selectedPeriodKey = period?.key ?? "custom";
-  const range = normalizeDateRange({
-    fromCandidate: params.from,
-    toCandidate: params.to,
-    defaultFrom: period?.from ?? subtractDays(28),
-    defaultTo: period?.to ?? formatDateInputValue(),
+  const { selectedKey: selectedPeriodKey, period, fromDate, toDate } = resolveAttendancePeriod({
+    periodKey: params.period,
+    from: params.from,
+    to: params.to,
+    defaultFrom: subtractDays(28),
+    defaultTo: formatDateInputValue(),
   });
-  const fromDate = clampPeriodDate(range.from, period);
-  const toDate = clampPeriodDate(range.to, period);
 
   const [{ data: meetingTypes }, { data: departments }, departmentHistory] = await Promise.all([
     supabase
       .from("meeting_types")
       .select("id, name")
-      .eq("is_active", true)
-      .order("name"),
+      .order("name")
+      .returns<MeetingTypeRow[]>(),
     supabase.from("departments").select("id, name"),
     loadDepartmentHistory(supabase, departmentDateForView(fromDate)),
   ]);
 
-  const preferredMeetingTypeId = ((meetingTypes as MeetingTypeRow[] | null) ?? []).find(
-    (meetingType) => meetingType.name === "청년회 모임",
-  )?.id;
-  const selectedMeetingTypeId = Number(
-    params.meetingTypeId ?? preferredMeetingTypeId ?? meetingTypes?.[0]?.id ?? 0,
-  );
+  const unclassifiedTypeIds = (meetingTypes ?? [])
+    .filter((meetingType) => !meetingTypeYear(meetingType.name))
+    .map((meetingType) => meetingType.id);
+  const { data: unclassifiedMeetings } = unclassifiedTypeIds.length
+    ? await supabase.from("meetings").select("meeting_type_id")
+        .in("meeting_type_id", unclassifiedTypeIds)
+        .gte("meeting_date", fromDate)
+        .lte("meeting_date", toDate)
+    : { data: [] };
+  const historicalTypeIds = new Set((unclassifiedMeetings ?? []).map((meeting) => meeting.meeting_type_id));
+  const availableMeetingTypes = (meetingTypes ?? []).filter((meetingType) => {
+    const year = meetingTypeYear(meetingType.name);
+    return year ? includesMeetingTypeYear(year, fromDate, toDate) : historicalTypeIds.has(meetingType.id);
+  });
+  const requestedMeetingType = availableMeetingTypes.find((meetingType) => meetingType.id === Number(params.meetingTypeId));
+  const preferredMeetingType = availableMeetingTypes.find((meetingType) => /^(?:\d{4}(?:년)?\s+)?청년회 모임$/.test(meetingType.name));
+  const selectedMeetingTypeId = (requestedMeetingType ?? preferredMeetingType ?? availableMeetingTypes[0])?.id ?? 0;
   const selectedDepartmentId = Number.parseInt(params.departmentId ?? "", 10);
 
   let meetings: MeetingRow[] = [];
@@ -229,33 +214,15 @@ export default async function AttendanceViewPage({ searchParams }: AttendanceVie
         description="날짜별 출석 상태를 조회합니다. 2026년 12월 20일부터는 새 부서 기준으로 표시합니다."
       />
 
-      <nav aria-label="출석 조회 연도" className="flex flex-wrap gap-2">
-        {[...ATTENDANCE_PERIODS, { key: "custom", label: "기간 직접 조회" }].map(({ key, label }) => {
-          const search = new URLSearchParams({ period: key });
-          if (selectedMeetingTypeId > 0) {
-            search.set("meetingTypeId", String(selectedMeetingTypeId));
-          }
-          const isSelected = key === selectedPeriodKey;
+      <AttendancePeriodLinks
+        href="/attendance/view"
+        periodParameter="period"
+        selectedKey={selectedPeriodKey}
+        label="출석 조회 연도"
+        params={selectedMeetingTypeId ? { meetingTypeId: String(selectedMeetingTypeId) } : {}}
+      />
 
-          return (
-            <Link
-              key={key}
-              href={`/attendance/view?${search.toString()}`}
-              prefetch={false}
-              aria-current={isSelected ? "page" : undefined}
-              className={`rounded-lg border px-3 py-2 text-sm font-semibold ${
-                isSelected
-                  ? "border-slate-900 bg-slate-900 text-white"
-                  : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-              }`}
-            >
-              {label}
-            </Link>
-          );
-        })}
-      </nav>
-
-      <form className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 md:grid-cols-5">
+      <form key={selectedPeriodKey} className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 md:grid-cols-5">
         <input type="hidden" name="period" value={selectedPeriodKey} />
         <label className="space-y-1 text-sm">
           <span className="font-medium text-slate-700">모임 종류</span>
@@ -264,7 +231,8 @@ export default async function AttendanceViewPage({ searchParams }: AttendanceVie
             defaultValue={selectedMeetingTypeId ? String(selectedMeetingTypeId) : ""}
             className="w-full rounded-lg border border-slate-300 px-3 py-2"
           >
-            {(meetingTypes as MeetingTypeRow[] | null)?.map((meetingType) => (
+              {availableMeetingTypes.length === 0 ? <option value="">해당 기간의 모임 종류가 없습니다.</option> : null}
+              {availableMeetingTypes.map((meetingType) => (
               <option key={meetingType.id} value={meetingType.id}>
                 {meetingType.name}
               </option>

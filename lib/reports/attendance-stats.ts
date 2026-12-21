@@ -8,13 +8,13 @@ const scoreWeights: Record<AttendanceStatus, number> = {
   행사: 0.2,
 };
 
-type MeetingData = {
+export type MeetingData = {
   id: string;
   meeting_date: string;
   meeting_type_name: string;
 };
 
-type AttendanceRecordData = {
+export type AttendanceRecordData = {
   meeting_id: string;
   member_id: string;
   status: AttendanceStatus;
@@ -34,6 +34,11 @@ export type DateSeriesPoint = {
 
 export type MeetingTypeSeriesPoint = {
   meetingType: string;
+  attendanceRate: number;
+};
+
+export type MonthlySeriesPoint = {
+  month: string;
   attendanceRate: number;
 };
 
@@ -144,16 +149,38 @@ export function buildMeetingTypeSeries(
   records: AttendanceRecordData[],
   totalTargetMembers: number,
 ): MeetingTypeSeriesPoint[] {
+  return buildAverageRates(meetings, records, totalTargetMembers, (meeting) => meeting.meeting_type_name)
+    .map(({ group, attendanceRate }) => ({ meetingType: group, attendanceRate }));
+}
+
+export function buildMonthlySeries(
+  meetings: MeetingData[],
+  records: AttendanceRecordData[],
+  totalTargetMembers: number,
+): MonthlySeriesPoint[] {
+  return buildAverageRates(meetings, records, totalTargetMembers, (meeting) => meeting.meeting_date.slice(0, 7))
+    .map(({ group, attendanceRate }) => ({ month: group, attendanceRate }))
+    .sort((a, b) => a.month.localeCompare(b.month));
+}
+
+function buildAverageRates(
+  meetings: MeetingData[],
+  records: AttendanceRecordData[],
+  totalTargetMembers: number,
+  groupForMeeting: (meeting: MeetingData) => string,
+) {
   if (meetings.length === 0 || totalTargetMembers <= 0) {
     return [];
   }
 
-  const meetingTypeByMeetingId = new Map(meetings.map((meeting) => [meeting.id, meeting.meeting_type_name]));
+  const groupByMeetingId = new Map<string, string>();
   const aggregate = new Map<string, { totalSlots: number; attended: number }>();
 
   meetings.forEach((meeting) => {
-    const existing = aggregate.get(meeting.meeting_type_name) ?? { totalSlots: 0, attended: 0 };
-    aggregate.set(meeting.meeting_type_name, {
+    const group = groupForMeeting(meeting);
+    groupByMeetingId.set(meeting.id, group);
+    const existing = aggregate.get(group) ?? { totalSlots: 0, attended: 0 };
+    aggregate.set(group, {
       totalSlots: existing.totalSlots + totalTargetMembers,
       attended: existing.attended,
     });
@@ -164,24 +191,24 @@ export function buildMeetingTypeSeries(
       return;
     }
 
-    const meetingTypeName = meetingTypeByMeetingId.get(record.meeting_id);
-    if (!meetingTypeName) {
+    const group = groupByMeetingId.get(record.meeting_id);
+    if (!group) {
       return;
     }
 
-    const existing = aggregate.get(meetingTypeName);
+    const existing = aggregate.get(group);
     if (!existing) {
       return;
     }
 
-    aggregate.set(meetingTypeName, {
+    aggregate.set(group, {
       ...existing,
       attended: existing.attended + 1,
     });
   });
 
-  return Array.from(aggregate.entries()).map(([meetingType, value]) => ({
-    meetingType,
+  return Array.from(aggregate.entries()).map(([group, value]) => ({
+    group,
     attendanceRate: Number(((value.attended / value.totalSlots) * 100).toFixed(2)),
   }));
 }
