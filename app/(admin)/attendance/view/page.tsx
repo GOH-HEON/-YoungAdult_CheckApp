@@ -9,6 +9,7 @@ import { formatDateInputValue } from "@/lib/utils/format";
 type AttendanceViewPageProps = {
   searchParams: Promise<{
     meetingTypeId?: string;
+    period?: string;
     from?: string;
     to?: string;
     departmentId?: string;
@@ -51,6 +52,18 @@ type AttendanceRecordRow = {
 const NEW_DEPARTMENT_VIEW_START = "2026-12-20";
 const NEW_DEPARTMENT_CHECK_START = "2026-12-26";
 
+const ATTENDANCE_PERIODS = [
+  { key: "2026", label: "2026년 · 이전 부서", from: "2026-01-01", to: "2026-12-19" },
+  { key: "2027", label: "2027년 체제 · 새 부서", from: NEW_DEPARTMENT_VIEW_START, to: "2027-12-31" },
+] as const;
+
+function clampPeriodDate(date: string, period: { from: string; to: string } | undefined) {
+  if (!period) return date;
+  if (date < period.from) return period.from;
+  if (date > period.to) return period.to;
+  return date;
+}
+
 function departmentDateForView(meetingDate: string) {
   if (meetingDate >= NEW_DEPARTMENT_VIEW_START && meetingDate < NEW_DEPARTMENT_CHECK_START) {
     return NEW_DEPARTMENT_CHECK_START;
@@ -87,12 +100,17 @@ export default async function AttendanceViewPage({ searchParams }: AttendanceVie
   const supabase = createPageReadClient(appUser, session.supabase);
   const canManage = canWrite(appUser);
 
-  const { from: fromDate, to: toDate } = normalizeDateRange({
+  const periodKey = params.period ?? (params.from || params.to ? "custom" : "2027");
+  const period = ATTENDANCE_PERIODS.find(({ key }) => key === periodKey);
+  const selectedPeriodKey = period?.key ?? "custom";
+  const range = normalizeDateRange({
     fromCandidate: params.from,
     toCandidate: params.to,
-    defaultFrom: subtractDays(28),
-    defaultTo: formatDateInputValue(),
+    defaultFrom: period?.from ?? subtractDays(28),
+    defaultTo: period?.to ?? formatDateInputValue(),
   });
+  const fromDate = clampPeriodDate(range.from, period);
+  const toDate = clampPeriodDate(range.to, period);
 
   const [{ data: meetingTypes }, { data: departments }, departmentHistory] = await Promise.all([
     supabase
@@ -211,7 +229,34 @@ export default async function AttendanceViewPage({ searchParams }: AttendanceVie
         description="날짜별 출석 상태를 조회합니다. 2026년 12월 20일부터는 새 부서 기준으로 표시합니다."
       />
 
+      <nav aria-label="출석 조회 연도" className="flex flex-wrap gap-2">
+        {[...ATTENDANCE_PERIODS, { key: "custom", label: "기간 직접 조회" }].map(({ key, label }) => {
+          const search = new URLSearchParams({ period: key });
+          if (selectedMeetingTypeId > 0) {
+            search.set("meetingTypeId", String(selectedMeetingTypeId));
+          }
+          const isSelected = key === selectedPeriodKey;
+
+          return (
+            <Link
+              key={key}
+              href={`/attendance/view?${search.toString()}`}
+              prefetch={false}
+              aria-current={isSelected ? "page" : undefined}
+              className={`rounded-lg border px-3 py-2 text-sm font-semibold ${
+                isSelected
+                  ? "border-slate-900 bg-slate-900 text-white"
+                  : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              {label}
+            </Link>
+          );
+        })}
+      </nav>
+
       <form className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 md:grid-cols-5">
+        <input type="hidden" name="period" value={selectedPeriodKey} />
         <label className="space-y-1 text-sm">
           <span className="font-medium text-slate-700">모임 종류</span>
           <select
@@ -233,6 +278,7 @@ export default async function AttendanceViewPage({ searchParams }: AttendanceVie
             name="from"
             type="date"
             defaultValue={fromDate}
+            min={period?.from}
             max={toDate}
             className="w-full rounded-lg border border-slate-300 px-3 py-2"
           />
@@ -245,6 +291,7 @@ export default async function AttendanceViewPage({ searchParams }: AttendanceVie
             type="date"
             defaultValue={toDate}
             min={fromDate}
+            max={period?.to}
             className="w-full rounded-lg border border-slate-300 px-3 py-2"
           />
         </label>
